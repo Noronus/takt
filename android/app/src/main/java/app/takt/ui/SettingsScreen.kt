@@ -61,6 +61,7 @@ import kotlinx.serialization.json.jsonPrimitive
 fun SettingsScreen(nav: Nav) {
     val app = TaktApp.instance
     var server by remember { mutableStateOf(app.prefs.server) }
+    var localServer by remember { mutableStateOf(app.prefs.localServer) }
     var token by remember { mutableStateOf(app.prefs.token) }
     var status by remember { mutableStateOf<String?>(null) }
     val stations by app.stations.list.collectAsState()
@@ -71,18 +72,22 @@ fun SettingsScreen(nav: Nav) {
         Column(Modifier.padding(pad).padding(16.dp).fillMaxSize().verticalScroll(rememberScrollState())) {
             Text("Server", fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.primary)
             OutlinedTextField(server, { server = it }, label = { Text("Adresse, z. B. https://takt.example.de") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+            OutlinedTextField(localServer, { localServer = it }, label = { Text("Adresse im LAN/VPN (optional)") }, singleLine = true,
+                placeholder = { Text("http://10.0.3.2:8097") },
+                supportingText = { Text("Wird zuerst benutzt, wenn erreichbar. Sonst die Adresse oben.") }, modifier = Modifier.fillMaxWidth())
             OutlinedTextField(token, { token = it }, label = { Text("Zugangs-Token") }, singleLine = true,
                 visualTransformation = PasswordVisualTransformation(), modifier = Modifier.fillMaxWidth())
             Row(Modifier.padding(top = 8.dp)) {
                 Button(onClick = {
-                    app.prefs.server = server; app.prefs.token = token
+                    app.prefs.server = server; app.prefs.localServer = localServer; app.prefs.token = token
+                    app.api.networkChanged()
                     status = "prüfe …"
                     scope.launch {
                         status = try {
                             val (body, _) = app.api.get("/api/v1/status", attempts = 1)
                             val j = app.api.json.parseToJsonElement(body!!).jsonObject
                             val rt = j["rt"] as? JsonObject
-                            "Verbunden. Haltestellen: ${j["stations"]}, MOTIS: ${j["motis"]?.jsonPrimitive?.content}, " +
+                            "Verbunden (${app.api.lastRoute}). Haltestellen: ${j["stations"]}, MOTIS: ${j["motis"]?.jsonPrimitive?.content}, " +
                                 "Echtzeit-Fahrten: ${rt?.get("tripUpdates")}"
                         } catch (e: Exception) { "Fehler: ${e.message}" }
                         app.stations.refresh()
@@ -247,7 +252,7 @@ fun SettingsScreen(nav: Nav) {
             val importLauncher = androidx.activity.compose.rememberLauncherForActivityResult(androidx.activity.result.contract.ActivityResultContracts.OpenDocument()) { uri ->
                 if (uri != null) backupMsg = runCatching {
                     val text = ctx.contentResolver.openInputStream(uri)!!.use { it.readBytes().decodeToString() }
-                    app.prefs.importJson(text).also { server = app.prefs.server; token = app.prefs.token; Anim.set(app.prefs.animScale) }
+                    app.prefs.importJson(text).also { server = app.prefs.server; localServer = app.prefs.localServer; token = app.prefs.token; Anim.set(app.prefs.animScale) }
                 }.getOrElse { "Import fehlgeschlagen: ${it.message}" }
             }
             Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {

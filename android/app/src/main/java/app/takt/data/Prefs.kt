@@ -34,6 +34,7 @@ data class ConfigExport(
     val app: String = "takt",
     val version: Int = 1,
     val server: String? = null,
+    val localServer: String? = null,
     val token: String? = null,
     val animScale: Float? = null,
     val mapDark: Boolean? = null,
@@ -61,6 +62,11 @@ class Prefs(ctx: Context) {
         // keep a build-time default server once seen, so a later build without one still works
         if (!sp.contains("server") && BuildConfig.DEFAULT_SERVER.isNotBlank()) sp.edit().putString("server", BuildConfig.DEFAULT_SERVER).apply()
     }
+
+    /** Optional second address inside the LAN/VPN (e.g. http://10.0.3.2:8097), used first whenever it answers. */
+    var localServer: String
+        get() = sp.getString("localServer", "") ?: ""
+        set(v) = sp.edit().putString("localServer", v.trim()).apply()
 
     var token: String
         get() = sp.getString("token", "") ?: ""
@@ -183,7 +189,7 @@ class Prefs(ctx: Context) {
     private val pretty = Json { prettyPrint = true; encodeDefaults = false; ignoreUnknownKeys = true }
 
     fun exportJson(withToken: Boolean): String = pretty.encodeToString(ConfigExport.serializer(), ConfigExport(
-        server = server, token = if (withToken) token.ifBlank { null } else null,
+        server = server, localServer = localServer.ifBlank { null }, token = if (withToken) token.ifBlank { null } else null,
         animScale = animScale, mapDark = _mapDark.value, mapSat = _mapSat.value, mapLive = _mapLive.value, pastMin = pastMin,
         favStations = _favStations.value, favRoutes = _favRoutes.value,
         preferred = _preferred.value, preferSlack = preferSlack, alertLines = _alertLines.value.toList(),
@@ -195,6 +201,7 @@ class Prefs(ctx: Context) {
         val c = pretty.decodeFromString(ConfigExport.serializer(), text)
         require(c.app == "takt") { "Keine Takt-Datei" }
         c.server?.takeIf { it.isNotBlank() }?.let { server = it }
+        c.localServer?.let { localServer = it }
         c.token?.takeIf { it.isNotBlank() }?.let { token = it }
         c.animScale?.let { animScale = it }
         c.mapDark?.let { if (it != _mapDark.value) toggleMapDark() }

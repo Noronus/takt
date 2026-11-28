@@ -50,8 +50,26 @@ class Api(private val prefs: Prefs) {
         .retryOnConnectionFailure(true)
         .build()
 
-    private fun url(path: String, params: Map<String, String?>): String {
-        val base = prefs.server.trimEnd('/')
+    /** The LAN/VPN address did not answer: skip it until then (reset when the network changes). */
+    @Volatile private var localDownUntil = 0L
+    /** "LAN/VPN" or "Internet": which address answered last, for the settings screen. */
+    @Volatile var lastRoute: String = ""
+        private set
+
+    /** Call when the device switches networks (Wi-Fi, mobile, VPN): the LAN/VPN address is tried again. */
+    fun networkChanged() { localDownUntil = 0L }
+
+    // the LAN/VPN address answers fast or not at all: give up quickly, then take the internet address
+    private val localClient by lazy {
+        client.newBuilder()
+            .connectTimeout(1500, TimeUnit.MILLISECONDS)
+            .callTimeout(8, TimeUnit.SECONDS)
+            .retryOnConnectionFailure(false)
+            .build()
+    }
+
+    private fun url(path: String, params: Map<String, String?>, server: String = prefs.server): String {
+        val base = server.trimEnd('/')
         if (base.isBlank()) throw ApiException("Kein Server eingestellt (Einstellungen)")
         val parsed = (base + path).toHttpUrlOrNull() ?: throw ApiException("Server-URL ungültig")
         // plain HTTP only inside LAN/VPN: over the internet the token would travel readable
@@ -77,6 +95,29 @@ class Api(private val prefs: Prefs) {
         withContext(Dispatchers.IO) { getBlocking(path, params, etag, attempts) }
 
     private suspend fun getBlocking(path: String, params: Map<String, String?>, etag: String?, attempts: Int): Pair<String?, String?> {
+        // LAN/VPN address first, as long as it answers: inside the VPN the public address may be refused by the
+        // proxy (the request arrives there from a private address that has no country)
+        val local = prefs.localServer
+        if (local.isNotBlank() && System.currentTimeMillis() >= localDownUntil) {
+            try {
+                val lu = url(path, params, local)
+                val rb = Request.Builder().url(lu)
+                if (prefs.token.isNotBlank()) rb.header("Authorization", "Bearer ${prefs.token}")
+                if (etag != null) rb.header("If-None-Match", etag)
+                localClient.newCall(rb.build()).await().use { r ->
+                    if (r.code == 304) { lastRoute = "LAN/VPN"; return null to etag }
+                    val body = r.body?.string() ?: ""
+                    if (r.isSuccessful) { lastRoute = "LAN/VPN"; return body to r.header("ETag") }
+                    // the server itself answered: its error counts (a wrong token is wrong on both addresses)
+                    if (r.code in 400..499) throw ApiException(errorText(body) ?: "Server-Fehler ${r.code}", r.code)
+                }
+            } catch (e: ApiException) {
+                if (e.status in 400..499) throw e
+                localDownUntil = System.currentTimeMillis() + 60_000
+            } catch (e: IOException) {
+                localDownUntil = System.currentTimeMillis() + 60_000
+            }
+        }
         val u = url(path, params)
         var last: Exception? = null
         repeat(attempts) { i ->
@@ -86,11 +127,14 @@ class Api(private val prefs: Prefs) {
                 if (prefs.token.isNotBlank()) rb.header("Authorization", "Bearer ${prefs.token}")
                 if (etag != null) rb.header("If-None-Match", etag)
                 client.newCall(rb.build()).await().use { r ->
-                    if (r.code == 304) return null to etag
+                    if (r.code == 304) { lastRoute = "Internet"; return null to etag }
                     val body = r.body?.string() ?: ""
-                    if (r.isSuccessful) return body to r.header("ETag")
-                    val msg = runCatching { json.parseToJsonElement(body).let { (it as? kotlinx.serialization.json.JsonObject)?.get("error")?.toString()?.trim('"') } }.getOrNull()
-                    val ex = ApiException(msg ?: "Server-Fehler ${r.code}", r.code)
+                    if (r.isSuccessful) { lastRoute = "Internet"; return body to r.header("ETag") }
+                    val msg = errorText(body)
+                        // no JSON error: not from Takt but from the proxy in front (country or IP block list)
+                        ?: if (r.code == 403) "Vom Proxy abgelehnt (Land oder IP gesperrt). Anderes Netz probieren oder in den Einstellungen die Adresse im LAN/VPN eintragen."
+                        else "Server-Fehler ${r.code}"
+                    val ex = ApiException(msg, r.code)
                     if (r.code in 400..499) throw ex
                     last = ex
                 }
@@ -103,6 +147,10 @@ class Api(private val prefs: Prefs) {
         }
         throw ApiException(friendly(last))
     }
+
+    /** The "error" text of a JSON error answer from Takt, or null if the body is something else. */
+    private fun errorText(body: String): String? =
+        runCatching { json.parseToJsonElement(body).let { (it as? kotlinx.serialization.json.JsonObject)?.get("error")?.toString()?.trim('"') } }.getOrNull()
 
     private fun friendly(e: Exception?): String = when (e) {
         is ApiException -> e.message ?: "Fehler"

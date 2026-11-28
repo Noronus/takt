@@ -23,6 +23,13 @@ class TaktApp : Application() {
         instance = this
         prefs = Prefs(this)
         api = Api(prefs)
+        // Wi-Fi, mobile data or VPN switched: try the LAN/VPN address again right away
+        runCatching {
+            getSystemService(android.net.ConnectivityManager::class.java)?.registerDefaultNetworkCallback(object : android.net.ConnectivityManager.NetworkCallback() {
+                override fun onAvailable(network: android.net.Network) = api.networkChanged()
+                override fun onLost(network: android.net.Network) = api.networkChanged()
+            })
+        }
         stations = Stations(this, api)
         loc = Loc(this)
         repo = Repo(this, api, prefs)
