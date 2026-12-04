@@ -34,6 +34,8 @@ async function loadStations() {
     console.log(`[api] ${stations.size} Haltestellen geladen`)
   } catch { stationsBody = '' }
 }
+// a station by its id, or by one of its MOTIS stop ids (an app may still hold one from a newer list)
+const station = (id: string) => stations.get(id) ?? stopToStation.get(id)
 
 // ---------- MOTIS ----------
 
@@ -304,7 +306,7 @@ app.get('/api/v1/next', async (req, reply) => {
   const now = Math.round(Date.now() / 1000)
   const out: Record<string, Record<string, any>> = {}
   await Promise.all(ids.map(async id => {
-    const st = stations.get(id)
+    const st = station(id)
     if (!st) return
     const c = nextCache.get(id)
     if (c && Date.now() - c.at < 20_000) { out[id] = c.body; return }
@@ -327,7 +329,7 @@ app.get('/api/v1/next', async (req, reply) => {
 
 app.get('/api/v1/departures', async (req, reply) => {
   const q = req.query as Record<string, string>
-  const st = typeof q.station === 'string' ? stations.get(q.station) : undefined
+  const st = typeof q.station === 'string' ? station(q.station) : undefined
   if (!st) return reply.code(404).send({ error: 'unbekannte Haltestelle' })
   const t = unixTime(q.time)
   if (t === null) return badRequest(reply, 'time')
@@ -372,7 +374,7 @@ function place(p: unknown): string | null {
     // ~10 cm is plenty for routing
     return `${lat.toFixed(6)},${lon.toFixed(6)}`
   }
-  return stations.get(p)?.stopIds[0] ?? null
+  return station(p)?.stopIds[0] ?? null
 }
 
 function mapPlace(p: any, dep: boolean) {
@@ -446,7 +448,7 @@ function transferStations(it: Itin): Set<string> {
 // "Bevorzugte Umstiege": a journey that has to change is replaced by one changing at a preferred stop,
 // if that has no more changes and costs at most `slack` minutes (later arrival + earlier departure).
 async function preferTransfers(its: Itin[], q: Record<string, string>, fromPlace: string, toPlace: string, time: Date | undefined): Promise<Itin[]> {
-  const prefer = (typeof q.prefer === 'string' ? q.prefer.split(',') : []).map(id => stations.get(id)).filter((s): s is Station => !!s).slice(0, 3)
+  const prefer = (typeof q.prefer === 'string' ? q.prefer.split(',') : []).map(id => station(id)).filter((s): s is Station => !!s).slice(0, 3)
   if (!prefer.length || !its.some(it => it.transfers > 0)) return its
   const slack = Math.min(30, Math.max(0, Number(q.slack) || 5)) * 60
   const preferIds = new Set(prefer.map(s => s.id))

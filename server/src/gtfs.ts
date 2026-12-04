@@ -113,7 +113,7 @@ export const catName = (bit: number): CatName => (Object.entries(CAT).find(([, v
 // ---------- filter ----------
 
 export interface Station {
-  id: string            // MOTIS stop id of the main station (dataset prefix + GTFS id)
+  id: string            // stable station id (see stableIds); at first the MOTIS stop id of the main station
   name: string
   lat: number
   lon: number
@@ -293,7 +293,7 @@ export async function filterGtfs(srcZip: string, outZip: string, tag: string, lo
 
 // gtfs.de contains many stations twice ("Leipzig, Hauptbahnhof" / "Hauptbahnhof, Leipzig"),
 // from different source systems. Merge those that have the same name tokens and are close.
-function normName(n: string): string {
+export function normName(n: string): string {
   return n.toLowerCase()
     .replace(/str\./g, 'straße').replace(/strasse/g, 'straße')
     .replace(/[(),./-]/g, ' ')
@@ -349,19 +349,64 @@ function platforms(list: Platform[]): Platform[] {
   return out
 }
 
+// ---------- stable station ids ----------
+// gtfs.de numbers its stops anew in every release ("Leipzig, Hauptbahnhof (Tram/Bus)" was 63lb, then 6ucv).
+// The apps keep station ids (favourites, history, preferred changes), so a station keeps the id it got
+// first: the registry remembers every id with its name and place, and a station with the same name within
+// 300 m gets that id again. Only new stations get an id from the GTFS.
+
+/** id -> [normalised name, lat, lon] */
+export type IdRegistry = Record<string, [string, number, number]>
+
+export function registryFrom(rows: any[][]): IdRegistry {
+  const reg: IdRegistry = {}
+  for (const r of rows) reg[r[0]] = [normName(r[1]), r[2], r[3]]
+  return reg
+}
+
+export function stableIds(list: { id: string, name: string, lat: number, lon: number, stopIds: string[], deps: number }[], reg: IdRegistry) {
+  const byName = new Map<string, string[]>()
+  for (const [id, [n]] of Object.entries(reg)) { const l = byName.get(n); if (l) l.push(id); else byName.set(n, [id]) }
+  const taken = new Set<string>()
+  const fresh: typeof list = []
+  for (const s of [...list].sort((a, b) => b.deps - a.deps)) {
+    let best: string | null = null, bd = 300
+    for (const id of byName.get(normName(s.name)) || []) {
+      if (taken.has(id)) continue
+      const d = dist(s, { lat: reg[id][1], lon: reg[id][2] })
+      if (d < bd) { bd = d; best = id }
+    }
+    if (best) { s.id = best; taken.add(best) } else fresh.push(s)
+  }
+  // new stations: the GTFS-based id, unless another station had it before
+  for (const s of fresh) {
+    let id = s.stopIds[0], k = 2
+    while (reg[id] || taken.has(id)) id = `${s.stopIds[0]}-${k++}`
+    s.id = id; taken.add(id)
+  }
+  for (const s of list) reg[s.id] = [normName(s.name), +s.lat.toFixed(5), +s.lon.toFixed(5)]
+}
+
+/** stopIds are written when they are not just the station id (the server asks MOTIS with them) */
+export const stopIdsField = (id: string, stopIds: string[]) => stopIds.length > 1 || stopIds[0] !== id ? stopIds : null
+
+export function stationsFile(rows: unknown[]) {
+  const body = JSON.stringify(rows)
+  const version = createHash('sha1').update(body).digest('hex').slice(0, 12)
+  return { version, json: `{"version":"${version}","generated":"${new Date().toISOString()}","stations":${body}}` }
+}
+
 export function stationsJson(stations: Station[]) {
   const list = stations
     .sort((a, b) => b.deps - a.deps)
     .map(s => {
-      const row: unknown[] = [s.id, s.name, +s.lat.toFixed(5), +s.lon.toFixed(5), s.modes, s.stopIds.length > 1 ? s.stopIds : null, s.deps]
+      const row: unknown[] = [s.id, s.name, +s.lat.toFixed(5), +s.lon.toFixed(5), s.modes, stopIdsField(s.id, s.stopIds), s.deps]
       // platforms only where there is more than one place to stand (old apps ignore this field)
       const p = platforms(s.plats)
       row.push(p.length > 1 ? p : null, s.cats)
       return row
     })
-  const body = JSON.stringify(list)
-  const version = createHash('sha1').update(body).digest('hex').slice(0, 12)
-  return { version, json: `{"version":"${version}","generated":"${new Date().toISOString()}","stations":${body}}` }
+  return stationsFile(list)
 }
 
 export function run(cmd: string, args: string[]): Promise<void> {

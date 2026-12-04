@@ -6,7 +6,7 @@ import { createHash } from 'node:crypto'
 import { Readable } from 'node:stream'
 import { pipeline } from 'node:stream/promises'
 import { config } from './config.ts'
-import { filterGtfs, stationsJson, mergeDuplicates, run, writeJson, type Station } from './gtfs.ts'
+import { filterGtfs, stationsJson, stationsFile, mergeDuplicates, stableIds, registryFrom, stopIdsField, run, writeJson, type Station, type IdRegistry } from './gtfs.ts'
 import { motisConfigYaml, motisRunScript } from './motis-files.ts'
 
 const D = config.dataDir
@@ -16,6 +16,7 @@ export const paths = {
   osmDir: join(D, 'cache', 'osm'),
   static: join(D, 'static'),
   stations: join(D, 'static', 'stations.json'),
+  stationIds: join(D, 'static', 'station-ids.json'),
   tripIds: (tag: string) => join(D, 'static', `trip-ids-${tag}.txt`),
   state: join(D, 'state.json'),
   motis: join(D, 'motis'),
@@ -37,8 +38,8 @@ export interface State {
 
 // Version of the stations.json layout. Raise it when the server writes something new into it (2: platforms with
 // their stop ids, 3: CAT bits per station and platform); a list in an older layout is then built again at the
-// next start, without new downloads.
-const STATIONS_FORMAT = 3
+// next start, without new downloads. 4: stable station ids (station-ids.json), only rewrites the ids.
+const STATIONS_FORMAT = 4
 
 export let state: State = {}
 export let busy = ''
@@ -103,6 +104,29 @@ async function rawIds() {
   return (await Promise.all(config.datasets.map(d => rawId(paths.gtfsRaw(d.tag))))).join('|')
 }
 
+// the id registry; on the first run it starts from the station list that is about to be replaced
+async function loadIds(): Promise<IdRegistry> {
+  try { return JSON.parse(await readFile(paths.stationIds, 'utf8')) } catch {}
+  try { return registryFrom(JSON.parse(await readFile(paths.stations, 'utf8')).stations) } catch { return {} }
+}
+
+// format 3 -> 4: give the current list its stable ids, without building it again
+async function migrateIds() {
+  const j = JSON.parse(await readFile(paths.stations, 'utf8'))
+  const reg = await loadIds()
+  const list = j.stations.map((r: any[]) => ({ id: r[0], name: r[1], lat: r[2], lon: r[3], stopIds: r[5] || [r[0]], deps: r[6] || 0, row: r }))
+  stableIds(list, reg)
+  let moved = 0
+  for (const o of list) { if (o.row[0] !== o.id) moved++; o.row[0] = o.id; o.row[5] = stopIdsField(o.id, o.stopIds) }
+  const sj = stationsFile(j.stations)
+  await writeJson(paths.stationIds, reg)
+  await writeFile(paths.stations + '.tmp', sj.json)
+  await rename(paths.stations + '.tmp', paths.stations)
+  state.stationsVersion = sj.version
+  state.stationsFormat = STATIONS_FORMAT
+  log(`Haltestellen-IDs: ${moved} von ${list.length} auf ihre frühere ID gesetzt`)
+}
+
 async function buildGtfs() {
   const all: Station[] = []
   let trips = 0
@@ -114,6 +138,9 @@ async function buildGtfs() {
     await rename(paths.tripIds(d.tag) + '.tmp', paths.tripIds(d.tag))
   }
   const stations = mergeDuplicates(all)
+  const reg = await loadIds()
+  stableIds(stations, reg)
+  await writeJson(paths.stationIds, reg)
   const sj = stationsJson(stations)
   await writeFile(paths.stations + '.tmp', sj.json)
   await rename(paths.stations + '.tmp', paths.stations)
@@ -142,6 +169,7 @@ export async function refresh(force = false) {
   try {
     for (const d of [paths.cache, paths.static, paths.motisInput]) await mkdir(d, { recursive: true })
     let changed = false
+    let reload = false   // the station list changed, MOTIS input did not
 
     const osmMissing = !(await exists(join(paths.motisInput, 'mdv.osm.pbf')))
     if (force || osmMissing || daysSince(state.osmBuiltAt) >= config.osmRefreshDays - 0.5) {
@@ -150,6 +178,9 @@ export async function refresh(force = false) {
     }
 
     let gtfsMissing = !(await exists(paths.stations))
+    if (!gtfsMissing && state.stationsFormat === 3) {
+      await migrateIds(); reload = true; await saveState()
+    }
     if (!gtfsMissing && state.stationsFormat !== STATIONS_FORMAT) {
       log(`Haltestellenliste im alten Format (${state.stationsFormat ?? 1}), wird neu gebaut`)
       gtfsMissing = true
@@ -175,7 +206,7 @@ export async function refresh(force = false) {
     await writeMotisInput(version)
     state.lastError = undefined
     await saveState()
-    if (changed) listeners.forEach(f => f())
+    if (changed || reload) listeners.forEach(f => f())
     ready = true
   } catch (e: any) {
     state.lastError = `${new Date().toISOString()} ${e.message}`
