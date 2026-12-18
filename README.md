@@ -16,7 +16,7 @@ The official app is slow and freezes on bad mobile networks. It also cannot pick
 
 | Part | What it does |
 |---|---|
-| `server/` (container **Takt**) | Downloads the open DELFI timetables from gtfs.de (`nv_free` = bus/tram, `rv_free` = S-Bahn/regional rail) weekly and OpenStreetMap monthly, and cuts both to the configured area. It polls the DELFI GTFS-Realtime feed, keeps only trips in the area and serves the result to MOTIS. It also provides a small JSON API for the app. INSA HAFAS (unofficial) is used sparingly for train platforms, realtime gaps and disruption messages, and as a fallback when MOTIS is down. |
+| `server/` (container **Takt**) | Downloads the open DELFI timetables from gtfs.de (`nv_free` = bus/tram, `rv_free` = S-Bahn/regional rail), checks every hour for a new release (the realtime feed only fits the newest one), downloads OpenStreetMap monthly, and cuts both to the configured area. It polls the DELFI GTFS-Realtime feed, keeps only trips in the area and serves the result to MOTIS. It also provides a small JSON API for the app. INSA HAFAS (unofficial) is used sparingly for train platforms, realtime gaps and disruption messages, and as a fallback when MOTIS is down. |
 | MOTIS (container **Takt-MOTIS**) | Official `ghcr.io/motis-project/motis` image. It runs `run.sh`, which the Takt container writes. The script re-imports whenever Takt publishes new data and switches over without downtime. It provides departures, journey planning and address search. |
 | `android/` | Kotlin + Jetpack Compose app. It includes nearby stops (offline, by GPS), a map of all stops (MapLibre + OpenFreeMap) where tapping a stop shows its departures, a departure board, journey planning with realtime, trip details, disruptions, and favourite stops and journeys. |
 | `unraid/` | Unraid templates for both containers. |
@@ -39,7 +39,7 @@ Every live view shows a chip such as `Daten 42 s alt` or `Daten 3 min 05 s alt` 
 |---|---|
 | `GET /api/v1/stations` | all stops `[id, name, lat, lon, modes, mergedIds, weight]`, ETag |
 | `GET /api/v1/departures?station=ID&n=40` | departures with `t` (planned), `rt` (realtime or null), `cancelled`, `track`, `src` |
-| `GET /api/v1/plan?from=ID|lat,lon&to=…&time=&arriveBy=1&cursor=` | journeys |
+| `GET /api/v1/plan?from=ID|lat,lon&to=…&time=&arriveBy=1&cursor=&walkMin=&walkM=` | journeys; `walkMin`/`walkM` limit every single walk in minutes (1–60) and metres (50–5000) |
 | `GET /api/v1/trip?id=` | stops of one trip |
 | `GET /api/v1/alerts` | disruption messages in the area |
 | `GET /api/v1/vehicles?min=lat,lon&max=lat,lon&zoom=` | running trips in a box (MOTIS railviz): stop-to-stop pieces with realtime times and path; the app moves the vehicles along them |

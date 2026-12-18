@@ -1,6 +1,7 @@
 package app.takt.ui
 
 import app.takt.data.ModeFilter
+import app.takt.data.Prefs
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -189,6 +190,31 @@ fun SettingsScreen(nav: Nav) {
             }
 
             Spacer(Modifier.height(24.dp))
+            Text("Fußwege", fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.primary)
+            var walkMinText by remember { mutableStateOf(app.prefs.walkMaxMin.takeIf { it > 0 }?.toString() ?: "") }
+            var walkMText by remember { mutableStateOf(app.prefs.walkMaxM.takeIf { it > 0 }?.toString() ?: "") }
+            Row(Modifier.padding(top = 8.dp), horizontalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(12.dp)) {
+                OutlinedTextField(
+                    walkMinText,
+                    { v -> walkMinText = v.filter(Char::isDigit).take(2); app.prefs.changeWalkMaxMin(walkMinText.toIntOrNull() ?: 0) },
+                    label = { Text("Höchstens") }, suffix = { Text("min") }, singleLine = true,
+                    keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(keyboardType = androidx.compose.ui.text.input.KeyboardType.Number),
+                    modifier = Modifier.width(140.dp),
+                )
+                OutlinedTextField(
+                    walkMText,
+                    { v -> walkMText = v.filter(Char::isDigit).take(4); app.prefs.changeWalkMaxM(walkMText.toIntOrNull() ?: 0) },
+                    label = { Text("Höchstens") }, suffix = { Text("m") }, singleLine = true,
+                    keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(keyboardType = androidx.compose.ui.text.input.KeyboardType.Number),
+                    modifier = Modifier.width(140.dp),
+                )
+            }
+            Text(app.prefs.walkMaxText()?.let { "Routensuche: jeder einzelne Fußweg höchstens $it." } ?: "Routensuche: keine eigene Grenze.",
+                fontSize = 13.sp, modifier = Modifier.padding(top = 6.dp))
+            Text("Gilt für den Weg zur Haltestelle, beim Umsteigen und zum Ziel. Leer = keine Grenze (dann sucht der Server Haltestellen im Umkreis von 15 min). Möglich sind ${Prefs.WALK_MIN.first} bis ${Prefs.WALK_MIN.last} min und ${Prefs.WALK_M.first} bis ${Prefs.WALK_M.last} m.",
+                fontSize = 12.sp, color = MaterialTheme.colorScheme.outline, modifier = Modifier.padding(top = 4.dp))
+
+            Spacer(Modifier.height(24.dp))
             Text("Animationen", fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.primary)
             Row(Modifier.padding(top = 8.dp), horizontalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(8.dp)) {
                 for ((v, label) in Anim.options) androidx.compose.material3.FilterChip(
@@ -310,11 +336,13 @@ private fun DataSources() {
             val serverNow = now + skew
             val age = s.updated?.let { (serverNow - it).coerceAtLeast(0) }
             val fetchedAge = s.fetched?.let { (serverNow - it).coerceAtLeast(0) }
-            // the timetable is days old by design: only realtime sources get the traffic-light colours
-            val realtime = age == null || age < 86_400
+            // the timetable is days old by design and INSA is only asked when needed: only realtime sources get the
+            // traffic-light colours. The timetable is checked every hour, so a check days ago is worth a warning.
+            val realtime = s.kind != "timetable" && (age == null || age < 86_400)
             val color = when {
                 s.error != null || !s.active -> Palette.bad
-                !realtime -> Palette.ok
+                s.kind == "ondemand" -> Palette.ok
+                !realtime -> if (s.kind == "timetable" && (fetchedAge ?: Long.MAX_VALUE) > 172_800) Palette.warn else Palette.ok
                 (age ?: fetchedAge ?: Long.MAX_VALUE) < 90 -> Palette.ok
                 (age ?: fetchedAge ?: Long.MAX_VALUE) < 300 -> Palette.warn
                 else -> Palette.bad

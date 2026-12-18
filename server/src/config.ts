@@ -31,7 +31,9 @@ export const config = {
   activeWindow: num('ACTIVE_WINDOW', 900),
   // how often MOTIS reads our filtered feed (it changes every DELFI poll and with every plug-in update)
   motisRtInterval: num('MOTIS_RT_INTERVAL', 15),
-  gtfsRefreshDays: num('GTFS_REFRESH_DAYS', 7),
+  // the realtime feed always uses the trip ids of the newest timetable, so a new one has to be taken over within
+  // hours. An unchanged file costs one small request (304).
+  gtfsCheckHours: num('GTFS_CHECK_HOURS', 1),
   osmRefreshDays: num('OSM_REFRESH_DAYS', 30),
   refreshHour: num('REFRESH_HOUR', 3),
   motisUrl: (env.MOTIS_URL || 'http://motis:8080').replace(/\/$/, ''),

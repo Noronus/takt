@@ -61,7 +61,7 @@ function appMode(m: string, line: string): AppMode {
     default: return 'other'
   }
 }
-const isRail = (m: AppMode) => m === 'sbahn' || m === 'train'
+const isRail = (m: string) => m === 'sbahn' || m === 'train'
 const sec = (iso?: string) => iso ? Math.round(Date.parse(iso) / 1000) : null
 
 interface Dep {
@@ -222,6 +222,7 @@ app.get('/api/v1/rt', async () => ({ rt: rtInfo() }))
 
 // what the app's settings list: each source, what it is used for and how fresh it is.
 // updated: unix s of the data itself; fetched: unix s of our last successful fetch; null = never
+// kind: 'timetable' (days old by design) or 'ondemand' (only fetched when needed); else realtime
 app.get('/api/v1/sources', async () => {
   const s = (ms: number) => ms ? Math.round(ms / 1000) : null
   const list: any[] = [{
@@ -244,14 +245,14 @@ app.get('/api/v1/sources', async () => {
     info: `liest die Echtzeit alle ${Math.max(10, config.motisRtInterval)} s`, error: null,
   })
   if (config.insaEnabled) list.push({
-    name: 'INSA Auskunft', role: 'Bahnsteige, Störungsmeldungen, Lücken in der Echtzeit (nur bei Bedarf gefragt)',
+    name: 'INSA Auskunft', role: 'Bahnsteige, Störungsmeldungen, Lücken in der Echtzeit (nur bei Bedarf gefragt)', kind: 'ondemand',
     active: !insaHealth.error, updated: null, fetched: s(insaHealth.okAt),
     info: insaHealth.okAt ? 'Störungsmeldungen alle 5 min, solange die App benutzt wird' : 'seit dem Serverstart noch nicht abgefragt', error: insaHealth.error || null,
   })
-  // the date of the timetable itself: Last-Modified of the gtfs.de download it was built from
-  const built = Date.parse((state.gtfsBuiltFrom || '').split('|').pop() || '')
+  // the date of the timetable itself: when gtfs.de published it
+  const built = Date.parse(state.gtfsDate || '')
   list.push({
-    name: 'Fahrplan (DELFI über gtfs.de)', role: 'Soll-Fahrplan und Haltestellen, wöchentlich geprüft', active: !!state.motisVersion,
+    name: 'Fahrplan (DELFI über gtfs.de)', role: `Soll-Fahrplan und Haltestellen, ${config.gtfsCheckHours === 1 ? 'stündlich' : `alle ${config.gtfsCheckHours} h`} geprüft`, kind: 'timetable', active: !!state.motisVersion,
     updated: built ? Math.round(built / 1000) : null,
     fetched: state.gtfsCheckedAt ? Math.round(Date.parse(state.gtfsCheckedAt) / 1000) : null,
     info: state.trips ? `${state.trips} Fahrten, ${state.stations} Haltestellen` : null, error: state.lastError || null,
@@ -445,9 +446,30 @@ function transferStations(it: Itin): Set<string> {
   return s
 }
 
+// "Fußwege": the longest single walk (to the stop, between two stops, from the stop), in seconds and metres
+interface WalkLimit { s: number, m: number }
+const WALK_SPEED = 1.2   // m/s, MOTIS' pedestrian speed
+// null = no limit asked for, undefined = invalid
+function walkLimit(q: Record<string, string>): WalkLimit | null | undefined {
+  const num = (v: unknown, min: number, max: number) =>
+    v === undefined || v === '' ? Infinity : typeof v === 'string' && /^\d{1,5}$/.test(v) && Number(v) >= min && Number(v) <= max ? Number(v) : NaN
+  const s = num(q.walkMin, 1, 60) * 60, m = num(q.walkM, 50, 5000)
+  if (Number.isNaN(s) || Number.isNaN(m)) return undefined
+  return s === Infinity && m === Infinity ? null : { s, m }
+}
+// MOTIS only knows a time limit for the first and last walk: metres become a time with a minute to spare
+// (stairs, lights); withinWalk() then checks every walk exactly, also those between two stops
+function walkParams(w: WalkLimit | null) {
+  if (!w) return {}
+  const s = Math.min(3600, w.s, Math.ceil(w.m / WALK_SPEED) + 60)
+  return { maxPreTransitTime: s, maxPostTransitTime: s, maxDirectTime: s }
+}
+const withinWalk = (it: Itin, w: WalkLimit | null) =>
+  !w || it.legs.every(l => l.mode !== 'walk' || l.duration <= w.s && (l.distance ?? 0) <= w.m)
+
 // "Bevorzugte Umstiege": a journey that has to change is replaced by one changing at a preferred stop,
 // if that has no more changes and costs at most `slack` minutes (later arrival + earlier departure).
-async function preferTransfers(its: Itin[], q: Record<string, string>, fromPlace: string, toPlace: string, time: Date | undefined): Promise<Itin[]> {
+async function preferTransfers(its: Itin[], q: Record<string, string>, fromPlace: string, toPlace: string, time: Date | undefined, walk: WalkLimit | null): Promise<Itin[]> {
   const prefer = (typeof q.prefer === 'string' ? q.prefer.split(',') : []).map(id => station(id)).filter((s): s is Station => !!s).slice(0, 3)
   if (!prefer.length || !its.some(it => it.transfers > 0)) return its
   const slack = Math.min(30, Math.max(0, Number(q.slack) || 5)) * 60
@@ -460,11 +482,11 @@ async function preferTransfers(its: Itin[], q: Record<string, string>, fromPlace
     if ([fromPlace, toPlace].includes(st.stopIds[0])) continue
     const r = await limited(config.maxPlans, () => motis('/api/v6/plan', {
       fromPlace, toPlace, via: st.stopIds[0], time: new Date((t0 || (time ? time.getTime() / 1000 : Date.now() / 1000)) * 1000).toISOString(),
-      arriveBy, detailedTransfers: true, joinInterlinedLegs: true, maxMatchingDistance: 250, language: 'de', numItineraries: 6,
+      arriveBy, detailedTransfers: true, joinInterlinedLegs: true, maxMatchingDistance: 250, language: 'de', numItineraries: 6, ...walkParams(walk),
     }, 10000)).catch(() => null)
     if (!r || r === 'busy') continue
     for (const v of (r.itineraries || []).map(toItinerary) as Itin[]) {
-      if (v.legs.some(l => l.cancelled) || ![...transferStations(v)].some(id => preferIds.has(id))) continue
+      if (v.legs.some(l => l.cancelled) || !withinWalk(v, walk) || ![...transferStations(v)].some(id => preferIds.has(id))) continue
       candidates.push({ ...v, via: st.name })
     }
   }
@@ -497,22 +519,38 @@ app.get('/api/v1/plan', async (req, reply) => {
   const time = unixTime(q.time)
   if (time === null) return badRequest(reply, 'time')
   if (q.cursor !== undefined && (typeof q.cursor !== 'string' || q.cursor.length > 600)) return badRequest(reply, 'cursor')
+  const walkMax = walkLimit(q)
+  if (walkMax === undefined) return badRequest(reply, 'walkMin/walkM')
+  const arriveBy = q.arriveBy === '1' || q.arriveBy === 'true'
+  const page = (cursor: string | undefined) => limited(config.maxPlans, () => motis('/api/v6/plan', {
+    fromPlace, toPlace,
+    time: time?.toISOString(),
+    arriveBy,
+    pageCursor: cursor, detailedTransfers: true, joinInterlinedLegs: true,
+    maxMatchingDistance: 250, language: 'de', numItineraries: 6, ...walkParams(walkMax),
+  }, 15000))
   try {
-    const r = await limited(config.maxPlans, () => motis('/api/v6/plan', {
-      fromPlace, toPlace,
-      time: time?.toISOString(),
-      arriveBy: q.arriveBy === '1' || q.arriveBy === 'true',
-      pageCursor: q.cursor, detailedTransfers: true, joinInterlinedLegs: true,
-      maxMatchingDistance: 250, language: 'de', numItineraries: 6,
-    }, 15000))
+    const r = await page(q.cursor)
     if (r === 'busy') return reply.code(503).header('retry-after', '3').send({ error: 'Server ausgelastet, gleich nochmal versuchen' })
-    let its = (r.itineraries || []).map(toItinerary)
-    its = await preferTransfers(its, q, fromPlace, toPlace, time)
+    let prev: string | null = r.previousPageCursor || null, next: string | null = r.nextPageCursor || null
+    const all: Itin[] = (r.itineraries || []).map(toItinerary)
+    let its = all.filter(it => withinWalk(it, walkMax))
+    // every journey of this page has a walk that is too long: look one or two pages further in the same direction
+    const back = q.cursor ? q.cursor.startsWith('EARLIER') : arriveBy
+    for (let i = 0; i < 2 && all.length && !its.length; i++) {
+      const c = back ? prev : next
+      const more = c ? await page(c).catch(() => null) : null
+      if (!more || more === 'busy') break
+      if (back) prev = more.previousPageCursor || null; else next = more.nextPageCursor || null
+      its = (more.itineraries || []).map(toItinerary).filter((it: Itin) => withinWalk(it, walkMax))
+    }
+    its = await preferTransfers(its, q, fromPlace, toPlace, time, walkMax)
     // short distances: also offer walking the whole way (MOTIS sends it apart from the transit results);
     // first page only, earlier/later pages are about departures
     if (!q.cursor) {
       const walk = (r.direct || []).find((d: any) => d.legs?.length && d.legs.every((l: any) => l.mode === 'WALK') && d.duration <= 40 * 60)
-      if (walk) its = [toItinerary(walk), ...its]
+      const w = walk && toItinerary(walk)
+      if (w && withinWalk(w, walkMax)) its = [w, ...its]
     }
     // INSA realtime for rail legs (DELFI has none for DB Regio/S-Bahn)
     if (config.insaEnabled) {
@@ -540,7 +578,7 @@ app.get('/api/v1/plan', async (req, reply) => {
       }
       await Promise.race([Promise.all(jobs), new Promise(r => setTimeout(r, 5000))])
     }
-    return { now: Math.round(Date.now() / 1000), rt: rtInfo(), prev: r.previousPageCursor || null, next: r.nextPageCursor || null, itineraries: its }
+    return { now: Math.round(Date.now() / 1000), rt: rtInfo(), prev, next, itineraries: its }
   } catch (e: any) {
     console.log(`[api] plan: ${e.message}`)
     return reply.code(502).send({ error: 'Verbindungssuche nicht erreichbar' })

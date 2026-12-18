@@ -144,12 +144,14 @@ fun JourneyScreen(nav: Nav) {
         val m = merge(pages)
         live.data = m; PlanState.result = m; PlanState.resultKey = key
     }
+    // a changed walk limit (settings) asks for a new search, like a changed start or destination
+    fun planKey(f: SavedPlace, t: SavedPlace) = "${f.param()}>${t.param()}|${app.prefs.walkMaxMin}|${app.prefs.walkMaxM}"
     fun plan(f: SavedPlace, t: SavedPlace, c: String?) = suspend { app.repo.plan(f.param(), t.param(), PlanState.time, PlanState.arriveBy, c) }
     /** Loads the given pages again (refresh) or a new search ([null]). */
     fun load(cursors: List<String?>) {
         val f = JourneyState.from ?: return
         val t = JourneyState.to ?: return
-        run { show(cursors.map { c -> plan(f, t, c)() }, cursors, "${f.param()}>${t.param()}") }
+        run { show(cursors.map { c -> plan(f, t, c)() }, cursors, planKey(f, t)) }
     }
     fun search() = load(listOf(null))
     /** Früher/Später: adds a page above or below and keeps the visible connections where they are. */
@@ -195,9 +197,9 @@ fun JourneyScreen(nav: Nav) {
     }
 
     DefaultStartIsMyLocation()
-    LaunchedEffect(JourneyState.from, JourneyState.to) {
+    LaunchedEffect(JourneyState.from, JourneyState.to, app.prefs.walkMaxMin, app.prefs.walkMaxM) {
         val f = JourneyState.from; val t = JourneyState.to
-        if (f != null && t != null && PlanState.resultKey != "${f.param()}>${t.param()}") { live.data = null; search() }
+        if (f != null && t != null && PlanState.resultKey != planKey(f, t)) { live.data = null; search() }
     }
     LaunchedEffect(Unit) {
         while (true) {
@@ -292,7 +294,10 @@ fun JourneyScreen(nav: Nav) {
             }
         } else {
             if (res.prev != null) item(key = "earlier") { Centered(if (PlanState.loadingMore == -1) "lädt …" else "Früher") { more(true) } }
-            if (res.itineraries.isEmpty()) item { Text("Keine Verbindung gefunden.", Modifier.padding(20.dp)) }
+            if (res.itineraries.isEmpty()) item {
+                Text(app.prefs.walkMaxText()?.let { "Keine Verbindung mit Fußwegen bis $it gefunden. Die Grenze lässt sich in den Einstellungen ändern." }
+                    ?: "Keine Verbindung gefunden.", Modifier.padding(20.dp))
+            }
             items(res.itineraries, key = { "it:" + sig(it) }) { iti ->
                 val k = sig(iti)
                 ItineraryCard(iti, nowS, expanded = PlanState.expanded == k, nav = nav) {

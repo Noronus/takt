@@ -50,6 +50,8 @@ class Repo(ctx: Context, private val api: Api, private val prefs: Prefs) {
             "arriveBy" to if (arriveBy) "1" else null, "cursor" to cursor,
             "prefer" to prefs.preferred.value.mapNotNull { it.station }.take(3).joinToString(",").ifBlank { null },
             "slack" to if (prefs.preferred.value.isNotEmpty()) prefs.preferSlack.toString() else null,
+            "walkMin" to prefs.walkMaxMin.takeIf { it > 0 }?.toString(),
+            "walkM" to prefs.walkMaxM.takeIf { it > 0 }?.toString(),
         ), attempts = 2)
         return Timed(r, System.currentTimeMillis(), r.rt.feedAge)
     }

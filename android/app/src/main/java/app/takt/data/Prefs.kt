@@ -45,6 +45,9 @@ data class ConfigExport(
     val favRoutes: List<FavRoute> = emptyList(),
     val preferred: List<SavedPlace> = emptyList(),
     val preferSlack: Int? = null,
+    /** 0 = no limit */
+    val walkMaxMin: Int? = null,
+    val walkMaxM: Int? = null,
     val alertLines: List<String> = emptyList(),
     val hiddenModes: List<String>? = null,
     val accent: String? = null,
@@ -90,6 +93,18 @@ class Prefs(ctx: Context) {
     var preferSlack by mutableIntStateOf(sp.getInt("preferSlack", 5))
         private set
     fun changePreferSlack(v: Int) { preferSlack = v; sp.edit().putInt("preferSlack", v).commit() }
+
+    /** Longest single walk of a journey in minutes and in metres; 0 = no limit. Both apply. */
+    var walkMaxMin by mutableIntStateOf(sp.getInt("walkMaxMin", 0))
+        private set
+    var walkMaxM by mutableIntStateOf(sp.getInt("walkMaxM", 0))
+        private set
+    fun changeWalkMaxMin(v: Int) { walkMaxMin = if (v <= 0) 0 else v.coerceIn(WALK_MIN); sp.edit().putInt("walkMaxMin", walkMaxMin).commit() }
+    fun changeWalkMaxM(v: Int) { walkMaxM = if (v <= 0) 0 else v.coerceIn(WALK_M); sp.edit().putInt("walkMaxM", walkMaxM).commit() }
+    /** "10 min und 800 m", "800 m", or null without a limit. */
+    fun walkMaxText(): String? = listOfNotNull(
+        walkMaxMin.takeIf { it > 0 }?.let { "$it min" }, walkMaxM.takeIf { it > 0 }?.let { "$it m" },
+    ).joinToString(" und ").ifEmpty { null }
 
     /** Lines picked in the disruption filter (as INSA names them, e.g. "Str 10", "Bus 76"). */
     private val _alertLines = MutableStateFlow(sp.getString("alertLines", "")!!.split('\n').filter { it.isNotBlank() }.toSet())
@@ -184,7 +199,12 @@ class Prefs(ctx: Context) {
     fun isFavRoute(from: SavedPlace, to: SavedPlace) =
         _favRoutes.value.any { it.from.param() == from.param() && it.to.param() == to.param() }
 
-    companion object { const val HISTORY_MAX = 20 }
+    companion object {
+        const val HISTORY_MAX = 20
+        /** What the server accepts for the longest walk. */
+        val WALK_MIN = 1..60
+        val WALK_M = 50..5000
+    }
 
     private val pretty = Json { prettyPrint = true; encodeDefaults = false; ignoreUnknownKeys = true }
 
@@ -192,7 +212,7 @@ class Prefs(ctx: Context) {
         server = server, localServer = localServer.ifBlank { null }, token = if (withToken) token.ifBlank { null } else null,
         animScale = animScale, mapDark = _mapDark.value, mapSat = _mapSat.value, mapLive = _mapLive.value, pastMin = pastMin,
         favStations = _favStations.value, favRoutes = _favRoutes.value,
-        preferred = _preferred.value, preferSlack = preferSlack, alertLines = _alertLines.value.toList(),
+        preferred = _preferred.value, preferSlack = preferSlack, walkMaxMin = walkMaxMin, walkMaxM = walkMaxM, alertLines = _alertLines.value.toList(),
         hiddenModes = _hiddenModes.value.toList(), accent = _accent.value,
     ))
 
@@ -209,6 +229,8 @@ class Prefs(ctx: Context) {
         c.mapLive?.let { if (it != _mapLive.value) toggleMapLive() }
         c.pastMin?.let { changePastMin(it) }
         c.preferSlack?.let { changePreferSlack(it) }
+        c.walkMaxMin?.let { changeWalkMaxMin(it) }
+        c.walkMaxM?.let { changeWalkMaxM(it) }
         c.accent?.let { setAccent(it) }
         c.hiddenModes?.let { h -> _hiddenModes.value = h.toSet(); sp.edit().putString("hiddenModes", h.joinToString(",")).commit() }
         val st = (_favStations.value + c.favStations).distinct()

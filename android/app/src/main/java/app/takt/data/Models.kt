@@ -170,6 +170,8 @@ data class VehicleSeg(
 data class DataSource(
     val name: String = "", val role: String = "", val active: Boolean = false,
     val updated: Long? = null, val fetched: Long? = null, val info: String? = null, val error: String? = null,
+    /** "timetable" (days old by design), "ondemand" (only fetched when needed), null = realtime or an older server. */
+    val kind: String? = null,
 )
 @Serializable data class SourcesResponse(val now: Long = 0, val sources: List<DataSource> = emptyList())
 

@@ -1,4 +1,4 @@
-// Keeps static inputs fresh: GTFS (weekly), OSM (monthly), writes the MOTIS input folder.
+// Keeps static inputs fresh: GTFS (checked hourly), OSM (monthly), writes the MOTIS input folder.
 import { createWriteStream } from 'node:fs'
 import { mkdir, readFile, writeFile, rename, stat, rm, copyFile } from 'node:fs/promises'
 import { join } from 'node:path'
@@ -26,6 +26,7 @@ export const paths = {
 export interface State {
   gtfsCheckedAt?: string
   gtfsBuiltFrom?: string   // etag/last-modified of the raw GTFS files the current build was made from
+  gtfsDate?: string        // when gtfs.de published them (the older one of the files)
   osmBuiltAt?: string
   motisVersion?: string
   motisConfigHash?: string
@@ -78,6 +79,15 @@ async function download(url: string, dest: string): Promise<boolean> {
 
 async function rawId(dest: string) {
   try { const m = JSON.parse(await readFile(dest + '.meta', 'utf8')); return m.etag || m.lm || 'x' } catch { return 'x' }
+}
+
+// Last-Modified of the raw GTFS files, the oldest one
+async function rawDate(): Promise<string | undefined> {
+  const t: number[] = []
+  for (const d of config.datasets) {
+    try { const x = Date.parse(JSON.parse(await readFile(paths.gtfsRaw(d.tag) + '.meta', 'utf8')).lm); if (x) t.push(x) } catch {}
+  }
+  return t.length ? new Date(Math.min(...t)).toISOString() : undefined
 }
 
 async function buildOsm() {
@@ -161,9 +171,12 @@ async function writeMotisInput(version: string) {
   state.motisVersion = version
 }
 
+const gtfsDue = () => daysSince(state.gtfsCheckedAt) * 24 >= config.gtfsCheckHours - 0.1
+const osmDue = () => daysSince(state.osmBuiltAt) >= config.osmRefreshDays - 0.5
 const daysSince = (iso?: string) => iso ? (Date.now() - Date.parse(iso)) / 86_400_000 : Infinity
 
-export async function refresh(force = false) {
+// osmToo: also renew the map data when it is due (large download, so the hourly check leaves it to REFRESH_HOUR)
+export async function refresh(force = false, osmToo = true) {
   if (busy) return
   busy = 'prüfe'
   try {
@@ -172,7 +185,7 @@ export async function refresh(force = false) {
     let reload = false   // the station list changed, MOTIS input did not
 
     const osmMissing = !(await exists(join(paths.motisInput, 'mdv.osm.pbf')))
-    if (force || osmMissing || daysSince(state.osmBuiltAt) >= config.osmRefreshDays - 0.5) {
+    if (force || osmMissing || osmToo && osmDue()) {
       busy = 'OSM'
       await buildOsm(); changed = true; await saveState()
     }
@@ -186,7 +199,7 @@ export async function refresh(force = false) {
       gtfsMissing = true
     }
     for (const d of config.datasets) if (!(await exists(join(paths.motisInput, `${d.tag}.gtfs.zip`)))) gtfsMissing = true
-    if (force || gtfsMissing || daysSince(state.gtfsCheckedAt) >= config.gtfsRefreshDays - 0.5) {
+    if (force || gtfsMissing || gtfsDue()) {
       busy = 'GTFS'
       let dl = false
       for (const d of config.datasets) if (await download(d.url, paths.gtfsRaw(d.tag))) dl = true
@@ -194,6 +207,7 @@ export async function refresh(force = false) {
       if (dl || gtfsMissing || force || state.gtfsBuiltFrom !== await rawIds()) {
         await buildGtfs(); changed = true
       }
+      state.gtfsDate = await rawDate()
       await saveState()
     }
 
@@ -220,10 +234,9 @@ export async function refresh(force = false) {
 export async function initData() {
   await loadState()
   refresh().catch(() => {})
-  // check once per hour; real work only happens at REFRESH_HOUR when something is due
+  // a new timetable is taken over at any time of day, the map data only at REFRESH_HOUR
   setInterval(() => {
-    const h = new Date().getHours()
-    const due = daysSince(state.gtfsCheckedAt) >= config.gtfsRefreshDays - 0.5 || daysSince(state.osmBuiltAt) >= config.osmRefreshDays - 0.5
-    if (h === config.refreshHour && due) refresh().catch(() => {})
+    const osm = new Date().getHours() === config.refreshHour && osmDue()
+    if (osm || gtfsDue()) refresh(false, osm).catch(() => {})
   }, 3600_000)
 }

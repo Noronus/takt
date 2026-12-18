@@ -20,11 +20,12 @@ fun lastUsedText(epochMs: Long, nowMs: Long = System.currentTimeMillis()): Strin
     }
 }
 
-/** "42 s", "3 min 05 s", "1 h 12 min". */
+/** "42 s", "3 min 05 s", "1 h 12 min", "3 Tage 4 h". */
 fun ageText(s: Long): String = when {
     s < 60 -> "$s s"
     s < 3600 -> "${s / 60} min %02d s".format(s % 60)
-    else -> "${s / 3600} h ${(s % 3600) / 60} min"
+    s < 172_800 -> "${s / 3600} h ${(s % 3600) / 60} min"
+    else -> "${s / 86_400} Tage ${(s % 86_400) / 3600} h"
 }
 
 /** Countdown for a departure: "weg" (gone), "jetzt", "4 min", or clock time for later. */
