@@ -68,11 +68,12 @@ function encode() {
   const stats: typeof rt.overlay = {}
   for (const [tag, base] of Object.entries(delfi.byTag)) {
     const over = new Map<string, { e: Entity, name: string }>()
+    const ids = tripIds.get(tag)
     for (const [name, o] of overlays) {
       stats[name] ??= { ts: o.ts, trips: 0, replaced: 0 }
       for (const e of o.byTag[tag] || []) {
         const id = e.tripUpdate?.trip?.tripId
-        if (id && !over.has(id)) { over.set(id, { e, name }); stats[name].trips++ }
+        if (id && ids?.has(id) && !over.has(id)) { over.set(id, { e, name }); stats[name].trips++ }
       }
     }
     const out: Entity[] = []
@@ -108,6 +109,11 @@ export async function loadTripIds() {
     console.log(`[rt] ${d.tag}: ${m.get(d.tag)!.size} Fahrten im Filter`)
   }
   tripIds = m
+  // Trip ids are renumbered with every timetable: overlays made for the old one would miss or hit the
+  // wrong trips, and a 304 would keep DELFI filtered by the old ids.
+  overlays.clear()
+  etag = ''
+  encode()
 }
 
 // Plain node:http instead of fetch: aborting a stalled download with fetch (undici, Node 24)

@@ -19,10 +19,11 @@ export interface PluginCtx {
   log: (msg: string) => void
   /** true while the app is in use: poll fast then, slowly otherwise */
   isActive: () => boolean
-  /** called after new timetables were published (trip ids may change) */
+  /** called after new timetables were published. Trip ids change then and the overlay is dropped:
+   *  rebuild what depends on them and call setOverlay again. */
   onStaticChange: (f: () => Promise<void> | void) => void
   /** replaces this plug-in's TripUpdates (per dataset tag). They win over DELFI for the same trip,
-   *  except where DELFI has the trip cancelled. sourceTs: unix s of the source data. */
+   *  except where DELFI has the trip cancelled. Trips that are not in the timetable are ignored. sourceTs: unix s of the source data. */
   setOverlay: (byTag: Record<string, Entity[]>, sourceTs: number) => void
   /** shown in the app's settings until the next successful setOverlay */
   setError: (msg: string) => void
