@@ -96,7 +96,12 @@ private object PlanState {
     var pages: List<Timed<PlanResponse>> = emptyList()
     var loadingMore by mutableIntStateOf(0)    // -1 earlier, 1 later
     var expanded by mutableStateOf<String?>(null)
+    /** Journey to open and scroll to when the tab shows ("Details" on the map). */
+    var focus by mutableStateOf<Itinerary?>(null)
 }
+
+/** Opens the journey tab with this connection expanded and scrolled into view. */
+fun showDetails(it: Itinerary, nav: Nav) { PlanState.focus = it; nav.journey() }
 
 private const val MAX_PAGES = 6
 
@@ -217,6 +222,23 @@ fun JourneyScreen(nav: Nav) {
     val guidedState by app.guide.active.collectAsState()
     @Suppress("UNUSED_VARIABLE") val g0 = guidedState
     val nowS = nowMs() / 1000
+    // "Details" on the map: expand that connection and scroll to it (indices follow the LazyColumn below)
+    LaunchedEffect(PlanState.focus, res) {
+        val f = PlanState.focus ?: return@LaunchedEffect
+        val k = sig(f)
+        val guided = app.guide.active.value?.itinerary
+        if (guided != null && sig(guided) == k) {
+            PlanState.expanded = "guided:" + guided.id; PlanState.focus = null
+            listState.scrollToItem(3)
+            return@LaunchedEffect
+        }
+        if (res == null) { if (!live.loading) PlanState.focus = null; return@LaunchedEffect }
+        val i = res.itineraries.indexOfFirst { sig(it) == k }
+        PlanState.focus = null
+        if (i < 0) return@LaunchedEffect
+        PlanState.expanded = k
+        listState.scrollToItem(2 + (if (guided != null) 3 else 0) + (if (res.prev != null) 1 else 0) + i)
+    }
     Column(Modifier.fillMaxSize().statusBarsPadding()) {
         // title, start/destination and Ab/An: fixed above the list (only the connections scroll and stretch)
             Column(Modifier.fillMaxWidth()) {

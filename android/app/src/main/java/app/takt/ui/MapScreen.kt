@@ -825,7 +825,7 @@ private fun RouteSummary(it: app.takt.data.Itinerary, nav: Nav) {
             Row(Modifier.padding(top = 8.dp, end = 10.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 if (active == null || !guide.isActive(it)) PillButton("Begleiten", androidx.compose.material.icons.Icons.Rounded.NotificationsActive, primary = true, onClick = { startGuide(it) }, modifier = Modifier.weight(1f))
                 else PillButton("Begleitung beenden", androidx.compose.material.icons.Icons.Rounded.NotificationsOff, primary = false, onClick = { guide.stop() }, modifier = Modifier.weight(1f))
-                PillButton("Details", null, primary = false, onClick = { nav.journey() })
+                PillButton("Details", null, primary = false, onClick = { showDetails(it, nav) })
             }
         }
     }
