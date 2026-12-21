@@ -19,8 +19,8 @@ android {
         applicationId = "app.takt"
         minSdk = 29
         targetSdk = 36
-        versionCode = 18
-        versionName = "0.8.2"
+        versionCode = 19
+        versionName = "0.9.0"
         // default backend URL, set via -PtaktServer=http://host:port (or in the app settings)
         // phones are arm64; -PallAbis builds for the emulator too
         if (!project.hasProperty("allAbis")) ndk { abiFilters += "arm64-v8a" }
