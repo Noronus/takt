@@ -8,6 +8,7 @@ import { initData, onStaticChange, state, busy, paths } from './data.ts'
 import { rt, startRt, loadTripIds, touchApp, pollNow, pluginInfo, isActive } from './rt.ts'
 import { initAuth, authHook, headersHook, viaProxy, limited } from './security.ts'
 import { loadPlugins, loaded as plugins } from './plugins.ts'
+import { registerFeedback, cleanFeedbackTmp } from './feedback.ts'
 import { loadTripCats, tripCatOf, catOfMotis } from './cats.ts'
 import { catOf, catName, type CatName } from './gtfs.ts'
 import { insaStationId, insaDepartures, insaAlerts, insaAlertsAge, insaHealth, loadInsaMap, normLine, type InsaDep } from './insa.ts'
@@ -158,7 +159,7 @@ async function insaFallback(st: Station, from: Date, minutes: number): Promise<D
 
 const app = Fastify({
   logger: false,
-  bodyLimit: 1024,          // the API is GET only
+  bodyLimit: 1024,          // the API is GET only, except POST /api/v1/feedback (own, larger limit)
   routerOptions: { maxParamLength: 64 },
   connectionTimeout: 30_000,
   requestTimeout: 30_000,
@@ -678,6 +679,8 @@ app.get('/api/v1/vehicles', async (req, reply) => {
   }
 })
 
+registerFeedback(app)
+
 app.get('/api/v1/alerts', async (_req, reply) => {
   if (!config.insaEnabled) return { alerts: [] }
   // age: how old the cached INSA messages are, so the app shows their real age and not the time since its request
@@ -690,6 +693,7 @@ app.get('/api/v1/alerts', async (_req, reply) => {
 // ---------- start ----------
 
 await initAuth()
+await cleanFeedbackTmp()
 onStaticChange(async () => { await loadTripIds(); pollNow(); await loadStations(); await loadTripCats() })
 await loadStations()
 loadTripCats().catch(() => {})

@@ -105,6 +105,7 @@ class Nav(private val nc: NavHostController, private val tab: MutableIntState) {
                 "station/{id}" -> "station/${Uri.encode(a?.getString("id") ?: "")}"
                 "trip?id={id}&line={line}&at={at}" -> "trip?id=${Uri.encode(a?.getString("id") ?: "")}&line=${Uri.encode(a?.getString("line") ?: "")}&at=${Uri.encode(a?.getString("at") ?: "")}"
                 "settings" -> "settings"
+                "feedback" -> "feedback"
                 else -> null
             }
         }
@@ -115,6 +116,7 @@ class Nav(private val nc: NavHostController, private val tab: MutableIntState) {
     /** [at]: station the list opens at (the stop it was opened from); null = where the vehicle is now. */
     fun trip(id: String, line: String, at: String? = null) = nc.navigate("trip?id=${Uri.encode(id)}&line=${Uri.encode(line)}&at=${Uri.encode(at ?: "")}")
     fun settings() = nc.navigate("settings")
+    fun feedback() = nc.navigate("feedback")
     fun setStart(p: SavedPlace) { JourneyState.from = p; journey() }
     fun setDest(p: SavedPlace) { JourneyState.to = p; journey() }
     fun journey() = jump(Tabs.JOURNEY)
@@ -234,6 +236,7 @@ private fun Root() {
                     TripScreen(it.arguments?.getString("id")!!, it.arguments?.getString("line") ?: "", it.arguments?.getString("at")?.ifBlank { null }, nav)
                 }
                 composable("settings") { SettingsScreen(nav) }
+                composable("feedback") { FeedbackScreen(nav) }
             }
         }
     }

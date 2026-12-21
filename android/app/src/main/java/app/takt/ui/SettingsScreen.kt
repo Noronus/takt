@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.material.icons.rounded.BugReport
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Wallpaper
 import androidx.compose.foundation.clickable
@@ -292,6 +293,18 @@ fun SettingsScreen(nav: Nav) {
             Text("Favoriten, gemerkte Routen, bevorzugte Umstiege und Einstellungen. Beim Import werden Favoriten ergänzt.",
                 fontSize = 12.sp, color = MaterialTheme.colorScheme.outline, modifier = Modifier.padding(top = 4.dp))
             backupMsg?.let { Text(it, fontSize = 13.sp, modifier = Modifier.padding(top = 6.dp)) }
+
+            Spacer(Modifier.height(24.dp))
+            Text("Feedback", fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.primary)
+            Text("Etwas funktioniert nicht oder dir fehlt eine Funktion? Schreib es hier, gern mit bis zu $MAX_SCREENSHOTS Screenshots.",
+                fontSize = 12.sp, color = MaterialTheme.colorScheme.outline, modifier = Modifier.padding(top = 4.dp))
+            Row(Modifier.padding(top = 8.dp), horizontalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(8.dp)) {
+                Button(onClick = nav::feedback) {
+                    Icon(androidx.compose.material.icons.Icons.Rounded.BugReport, null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(8.dp))
+                    Text("Fehler melden / Idee vorschlagen")
+                }
+            }
 
             Spacer(Modifier.height(24.dp))
             Text("Info", fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.primary)

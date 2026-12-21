@@ -46,10 +46,17 @@ Every live view shows a chip such as `Daten 42 s alt` or `Daten 3 min 05 s alt` 
 | `GET /api/v1/geocode?text=` | addresses and places |
 | `GET /api/v1/sources` | each data source with its role, data age, last fetch and error (shown in the app's settings) |
 | `GET /api/v1/status` | data state, realtime stats, MOTIS health |
+| `POST /api/v1/feedback` | bug report or feature request from the app (settings → Feedback) with up to 8 screenshots; stored in `DATA/feedback/`, never served back |
 
 Bearer token per person in `DATA/tokens.txt` (`./tokens.sh add NAME`), or a single `API_TOKEN`.
 
 **Without a token the API has no login.** It then answers only in the LAN/VPN and refuses requests that came through a proxy. To share the app with friends over the internet, see [docs/public-access.md](docs/public-access.md) (NetBird reverse proxy, per-person tokens, rate limits).
+
+## Feedback
+
+In the app, Settings → Feedback sends a bug report or a feature request with a title, a description and up to 8 screenshots (photo picker, no storage permission). The app scales the pictures down to at most 2400 px and re-encodes them as JPEG, which drops location and other EXIF data. App version, Android version and device model go along unless unticked.
+
+The server stores each one as a folder in `DATA/feedback/`, e.g. `2026-12-21_14-03-12_bug_3f9a1c2e1111/` with `feedback.json` (type, title, text, the token name it came from, device) and `1.jpg` … `8.jpg`. The API never lists or returns feedback. Limits: 10 per person and hour, 4 MB per picture, 2000 entries in all. A repeated send after a lost answer is stored only once (the app sends an id).
 
 ## Private plug-ins
 

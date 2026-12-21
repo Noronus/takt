@@ -9,8 +9,11 @@ import okhttp3.Call
 import okhttp3.Callback
 import okhttp3.ConnectionPool
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
+import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import okhttp3.RequestBody
+import okhttp3.RequestBody.Companion.toRequestBody
 import okhttp3.Response
 import java.io.IOException
 import java.util.concurrent.TimeUnit
@@ -18,6 +21,8 @@ import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
 
 class ApiException(message: String, val status: Int = 0) : Exception(message)
+
+private val JSON_TYPE = "application/json; charset=utf-8".toMediaType()
 
 /** LAN, VPN (incl. NetBird 100.64.0.0/10) and local names. Only these may be reached without TLS. */
 fun isPrivateHost(host: String): Boolean {
@@ -92,9 +97,24 @@ class Api(private val prefs: Prefs) {
      * Runs entirely on the IO dispatcher: reading the body is blocking network I/O.
      */
     suspend fun get(path: String, params: Map<String, String?> = emptyMap(), etag: String? = null, attempts: Int = 3): Pair<String?, String?> =
-        withContext(Dispatchers.IO) { getBlocking(path, params, etag, attempts) }
+        withContext(Dispatchers.IO) { exchange(path, params, etag, attempts, null) }
 
-    private suspend fun getBlocking(path: String, params: Map<String, String?>, etag: String?, attempts: Int): Pair<String?, String?> {
+    /**
+     * POSTs a JSON body (feedback with screenshots, several MB) and returns the answer. Longer timeouts than for
+     * the small GET answers. Retried like [get], so the body must make a repeat harmless (the server dedupes by id).
+     */
+    suspend fun postJson(path: String, body: String, attempts: Int = 2): String =
+        withContext(Dispatchers.IO) { exchange(path, emptyMap(), null, attempts, body.toRequestBody(JSON_TYPE)).first ?: "" }
+
+    // uploads take long on a slow mobile network: 8 screenshots are a few MB
+    private val uploadClient by lazy {
+        client.newBuilder().writeTimeout(30, TimeUnit.SECONDS).readTimeout(30, TimeUnit.SECONDS).callTimeout(120, TimeUnit.SECONDS).build()
+    }
+    private val uploadLocalClient by lazy {
+        localClient.newBuilder().writeTimeout(30, TimeUnit.SECONDS).readTimeout(30, TimeUnit.SECONDS).callTimeout(120, TimeUnit.SECONDS).build()
+    }
+
+    private suspend fun exchange(path: String, params: Map<String, String?>, etag: String?, attempts: Int, post: RequestBody?): Pair<String?, String?> {
         // LAN/VPN address first, as long as it answers: inside the VPN the public address may be refused by the
         // proxy (the request arrives there from a private address that has no country)
         val local = prefs.localServer
@@ -104,7 +124,8 @@ class Api(private val prefs: Prefs) {
                 val rb = Request.Builder().url(lu)
                 if (prefs.token.isNotBlank()) rb.header("Authorization", "Bearer ${prefs.token}")
                 if (etag != null) rb.header("If-None-Match", etag)
-                localClient.newCall(rb.build()).await().use { r ->
+                if (post != null) rb.post(post)
+                (if (post != null) uploadLocalClient else localClient).newCall(rb.build()).await().use { r ->
                     if (r.code == 304) { lastRoute = "LAN/VPN"; return null to etag }
                     val body = r.body?.string() ?: ""
                     if (r.isSuccessful) { lastRoute = "LAN/VPN"; return body to r.header("ETag") }
@@ -126,7 +147,8 @@ class Api(private val prefs: Prefs) {
                 val rb = Request.Builder().url(u)
                 if (prefs.token.isNotBlank()) rb.header("Authorization", "Bearer ${prefs.token}")
                 if (etag != null) rb.header("If-None-Match", etag)
-                client.newCall(rb.build()).await().use { r ->
+                if (post != null) rb.post(post)
+                (if (post != null) uploadClient else client).newCall(rb.build()).await().use { r ->
                     if (r.code == 304) { lastRoute = "Internet"; return null to etag }
                     val body = r.body?.string() ?: ""
                     if (r.isSuccessful) { lastRoute = "Internet"; return body to r.header("ETag") }

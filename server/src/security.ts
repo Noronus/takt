@@ -71,7 +71,7 @@ export function clientIp(req: FastifyRequest): string {
 
 // ---------- rate limits (in memory, fixed windows) ----------
 
-class Limiter {
+export class Limiter {
   private hits = new Map<string, { n: number, until: number }>()
   private max: number
   private windowMs: number
