@@ -11,6 +11,7 @@ import { loadPlugins, loaded as plugins } from './plugins.ts'
 import { registerFeedback, cleanFeedbackTmp } from './feedback.ts'
 import { loadTripCats, tripCatOf, catOfMotis } from './cats.ts'
 import { catOf, catName, type CatName } from './gtfs.ts'
+import { MIN_HBF, tightAtHbf, replaceTight } from './transfers.ts'
 import { insaStationId, insaDepartures, insaAlerts, insaAlertsAge, insaHealth, loadInsaMap, normLine, type InsaDep } from './insa.ts'
 
 // ---------- stations ----------
@@ -487,7 +488,7 @@ async function preferTransfers(its: Itin[], q: Record<string, string>, fromPlace
     }, 10000)).catch(() => null)
     if (!r || r === 'busy') continue
     for (const v of (r.itineraries || []).map(toItinerary) as Itin[]) {
-      if (v.legs.some(l => l.cancelled) || !withinWalk(v, walk) || ![...transferStations(v)].some(id => preferIds.has(id))) continue
+      if (v.legs.some(l => l.cancelled) || !withinWalk(v, walk) || tightAtHbf(v) || ![...transferStations(v)].some(id => preferIds.has(id))) continue
       candidates.push({ ...v, via: st.name })
     }
   }
@@ -523,27 +524,35 @@ app.get('/api/v1/plan', async (req, reply) => {
   const walkMax = walkLimit(q)
   if (walkMax === undefined) return badRequest(reply, 'walkMin/walkM')
   const arriveBy = q.arriveBy === '1' || q.arriveBy === 'true'
-  const page = (cursor: string | undefined) => limited(config.maxPlans, () => motis('/api/v6/plan', {
+  const page = (cursor: string | undefined, minTransferTime?: number) => limited(config.maxPlans, () => motis('/api/v6/plan', {
     fromPlace, toPlace,
     time: time?.toISOString(),
     arriveBy,
     pageCursor: cursor, detailedTransfers: true, joinInterlinedLegs: true,
-    maxMatchingDistance: 250, language: 'de', numItineraries: 6, ...walkParams(walkMax),
+    maxMatchingDistance: 250, language: 'de', numItineraries: 6, minTransferTime, ...walkParams(walkMax),
   }, 15000))
+  // the usable journeys of a MOTIS page: no walk that is too long, no rushed change at a main station
+  const usable = async (r: any, cursor: string | undefined): Promise<Itin[]> => {
+    const ok = (x: any): Itin[] => (x.itineraries || []).map(toItinerary).filter((it: Itin) => withinWalk(it, walkMax))
+    const its = ok(r)
+    if (!its.some(tightAtHbf)) return its
+    const strict = await page(cursor, MIN_HBF / 60).catch(() => null)
+    if (!strict || strict === 'busy') return its
+    return replaceTight(its, ok(strict), r.previousPageCursor || null, r.nextPageCursor || null, arriveBy)
+  }
   try {
     const r = await page(q.cursor)
     if (r === 'busy') return reply.code(503).header('retry-after', '3').send({ error: 'Server ausgelastet, gleich nochmal versuchen' })
     let prev: string | null = r.previousPageCursor || null, next: string | null = r.nextPageCursor || null
-    const all: Itin[] = (r.itineraries || []).map(toItinerary)
-    let its = all.filter(it => withinWalk(it, walkMax))
+    let its = await usable(r, q.cursor)
     // every journey of this page has a walk that is too long: look one or two pages further in the same direction
     const back = q.cursor ? q.cursor.startsWith('EARLIER') : arriveBy
-    for (let i = 0; i < 2 && all.length && !its.length; i++) {
+    for (let i = 0; i < 2 && r.itineraries?.length && !its.length; i++) {
       const c = back ? prev : next
       const more = c ? await page(c).catch(() => null) : null
       if (!more || more === 'busy') break
       if (back) prev = more.previousPageCursor || null; else next = more.nextPageCursor || null
-      its = (more.itineraries || []).map(toItinerary).filter((it: Itin) => withinWalk(it, walkMax))
+      its = await usable(more, c!)
     }
     its = await preferTransfers(its, q, fromPlace, toPlace, time, walkMax)
     // short distances: also offer walking the whole way (MOTIS sends it apart from the transit results);

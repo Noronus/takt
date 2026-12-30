@@ -39,7 +39,7 @@ Every live view shows a chip such as `Daten 42 s alt` or `Daten 3 min 05 s alt` 
 |---|---|
 | `GET /api/v1/stations` | all stops `[id, name, lat, lon, modes, mergedIds, weight]`, ETag |
 | `GET /api/v1/departures?station=ID&n=40` | departures with `t` (planned), `rt` (realtime or null), `cancelled`, `track`, `src` |
-| `GET /api/v1/plan?from=ID|lat,lon&to=…&time=&arriveBy=1&cursor=&walkMin=&walkM=` | journeys; `walkMin`/`walkM` limit every single walk in minutes (1–60) and metres (50–5000) |
+| `GET /api/v1/plan?from=ID|lat,lon&to=…&time=&arriveBy=1&cursor=&walkMin=&walkM=` | journeys; `walkMin`/`walkM` limit every single walk in minutes (1–60) and metres (50–5000). Changes between tram/bus and train at a main station (Hbf) get at least 5 min (`server/src/transfers.ts`) |
 | `GET /api/v1/trip?id=` | stops of one trip |
 | `GET /api/v1/alerts` | disruption messages in the area |
 | `GET /api/v1/vehicles?min=lat,lon&max=lat,lon&zoom=` | running trips in a box (MOTIS railviz): stop-to-stop pieces with realtime times and path; the app moves the vehicles along them |
