@@ -31,6 +31,7 @@ import androidx.compose.material.icons.rounded.Map
 import androidx.compose.material.icons.rounded.NotificationsActive
 import androidx.compose.material.icons.rounded.NotificationsOff
 import androidx.compose.material.icons.rounded.MyLocation
+import androidx.compose.material.icons.rounded.PushPin
 import androidx.compose.material.icons.rounded.Schedule
 import androidx.compose.material.icons.rounded.Star
 import androidx.compose.material.icons.rounded.StarBorder
@@ -78,6 +79,7 @@ import app.takt.data.distText
 import app.takt.data.lastUsedText
 import app.takt.data.durationText
 import app.takt.data.hhmm
+import app.takt.data.sameRides
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -91,11 +93,14 @@ private object PlanState {
     var arriveBy by mutableStateOf(false)
     var result by mutableStateOf<Timed<PlanResponse>?>(null)   // all loaded pages merged
     var resultKey by mutableStateOf("")
+    /** Like [resultKey], but the same for every own position: tells a new search from one that only moved along. */
+    var resultRoute = ""
     /** Loaded pages, top to bottom: cursor (null = first search) and answer. The auto refresh reloads all of them. */
     var cursors: List<String?> = listOf(null)
     var pages: List<Timed<PlanResponse>> = emptyList()
     var loadingMore by mutableIntStateOf(0)    // -1 earlier, 1 later
     var expanded by mutableStateOf<String?>(null)
+    var toTop by mutableIntStateOf(0)
     /** Journey to open and scroll to when the tab shows ("Details" on the map). */
     var focus by mutableStateOf<Itinerary?>(null)
 }
@@ -103,12 +108,22 @@ private object PlanState {
 /** Opens the journey tab with this connection expanded and scrolled into view. */
 fun showDetails(it: Itinerary, nav: Nav) { PlanState.focus = it; nav.journey() }
 
+/** Opens the journey tab with the pinned connection expanded on top. */
+fun showPinned(nav: Nav) {
+    PlanState.focus = null
+    PlanState.expanded = PINNED
+    PlanState.toTop++
+    nav.openJourney()
+}
+private const val PINNED = "pinned"
+
 private const val MAX_PAGES = 6
 
 /** Empties start, destination and the results (✕ on map and journey tab, back on the map). */
 fun clearJourney() {
     JourneyState.from = null; JourneyState.to = null
-    PlanState.result = null; PlanState.resultKey = ""; PlanState.cursors = listOf(null); PlanState.pages = emptyList(); PlanState.expanded = null
+    PlanState.result = null; PlanState.resultKey = ""; PlanState.cursors = listOf(null); PlanState.pages = emptyList(); PlanState.resultRoute = ""
+    if (PlanState.expanded != PINNED) PlanState.expanded = null
 }
 
 /** Same journey on two pages (pages overlap a little). */
@@ -147,16 +162,21 @@ fun JourneyScreen(nav: Nav) {
     fun show(pages: List<Timed<PlanResponse>>, cursors: List<String?>, key: String) {
         PlanState.pages = pages; PlanState.cursors = cursors
         val m = merge(pages)
+        // the walk to the stop changed with the own position: the opened connection stays open
+        val open = live.data?.value?.itineraries?.firstOrNull { sig(it) == PlanState.expanded }
+        if (open != null && m.value.itineraries.none { sig(it) == PlanState.expanded })
+            m.value.itineraries.firstOrNull { sameRides(it, open) }?.let { PlanState.expanded = sig(it) }
         live.data = m; PlanState.result = m; PlanState.resultKey = key
     }
     // a changed walk limit (settings) asks for a new search, like a changed start or destination
     fun planKey(f: SavedPlace, t: SavedPlace) = "${f.param()}>${t.param()}|${app.prefs.walkMaxMin}|${app.prefs.walkMaxM}"
+    fun routeKey(f: SavedPlace, t: SavedPlace) = listOf(f, t).joinToString(">") { if (it.isMyLocation()) "me" else it.param() } + "|${app.prefs.walkMaxMin}|${app.prefs.walkMaxM}"
     fun plan(f: SavedPlace, t: SavedPlace, c: String?) = suspend { app.repo.plan(f.param(), t.param(), PlanState.time, PlanState.arriveBy, c) }
     /** Loads the given pages again (refresh) or a new search ([null]). */
     fun load(cursors: List<String?>) {
         val f = JourneyState.from ?: return
         val t = JourneyState.to ?: return
-        run { show(cursors.map { c -> plan(f, t, c)() }, cursors, planKey(f, t)) }
+        run { show(cursors.map { c -> plan(f, t, c)() }, cursors, planKey(f, t)); PlanState.resultRoute = routeKey(f, t) }
     }
     fun search() = load(listOf(null))
     /** Früher/Später: adds a page above or below and keeps the visible connections where they are. */
@@ -204,7 +224,13 @@ fun JourneyScreen(nav: Nav) {
     DefaultStartIsMyLocation()
     LaunchedEffect(JourneyState.from, JourneyState.to, app.prefs.walkMaxMin, app.prefs.walkMaxM) {
         val f = JourneyState.from; val t = JourneyState.to
-        if (f != null && t != null && PlanState.resultKey != planKey(f, t)) { live.data = null; search() }
+        if (f == null || t == null || PlanState.resultKey == planKey(f, t)) return@LaunchedEffect
+        // only the own position moved: the list stays until the new one is there, with all its pages
+        val moved = live.data != null && PlanState.resultRoute == routeKey(f, t)
+        if (!moved) { job?.cancel(); live.data = null }
+        // never search from an old position; a new one changes the start, which begins here again
+        if (JourneyState.usesMyLocation() && Position.needsFix()) { refreshPosition(); syncMyLocation() }
+        if (JourneyState.from == f && JourneyState.to == t) load(if (moved) PlanState.cursors else listOf(null))
     }
     LaunchedEffect(Unit) {
         while (true) {
@@ -217,10 +243,14 @@ fun JourneyScreen(nav: Nav) {
         }
     }
 
+    LaunchedEffect(PlanState.toTop) { if (PlanState.toTop > 0) listState.scrollToItem(0) }
+
     val f = JourneyState.from; val t = JourneyState.to
     val res = live.data?.value
     val guidedState by app.guide.active.collectAsState()
     @Suppress("UNUSED_VARIABLE") val g0 = guidedState
+    // the guided journey has its own card already
+    val pinned = app.pin.active.collectAsState().value?.takeIf { p -> guidedState?.itinerary?.let { sameRides(it, p.itinerary) } != true }
     val nowS = nowMs() / 1000
     // "Details" on the map: expand that connection and scroll to it (indices follow the LazyColumn below)
     LaunchedEffect(PlanState.focus, res) {
@@ -237,7 +267,7 @@ fun JourneyScreen(nav: Nav) {
         PlanState.focus = null
         if (i < 0) return@LaunchedEffect
         PlanState.expanded = k
-        listState.scrollToItem(2 + (if (guided != null) 3 else 0) + (if (res.prev != null) 1 else 0) + i)
+        listState.scrollToItem(2 + (if (guided != null) 2 else 0) + (if (pinned != null) 2 else 0) + (if (guided != null || pinned != null) 1 else 0) + (if (res.prev != null) 1 else 0) + i)
     }
     Column(Modifier.fillMaxSize().statusBarsPadding()) {
         // title, start/destination and Ab/An: fixed above the list (only the connections scroll and stretch)
@@ -264,7 +294,7 @@ fun JourneyScreen(nav: Nav) {
                 // remember this route: on the right, in line with Ab/An
                 Spacer(Modifier.weight(1f))
                 if (f != null && t != null) {
-                    val fav = favRoutes.any { it.from.param() == f.param() && it.to.param() == t.param() }
+                    val fav = favRoutes.any { it.same(FavRoute(f, t)) }
                     IconButton(onClick = { app.prefs.toggleFavRoute(FavRoute(f, t)) }) {
                         Icon(if (fav) Icons.Rounded.Star else Icons.Rounded.StarBorder, "Route merken", tint = if (fav) Palette.warn else MaterialTheme.colorScheme.onSurface)
                     }
@@ -272,7 +302,12 @@ fun JourneyScreen(nav: Nav) {
             }
             }
     // pull down: search the shown connections again
-    val (pulling, onPull) = rememberPullRefresh { load(PlanState.cursors.ifEmpty { listOf(null) }) }
+    val (pulling, onPull) = rememberPullRefresh {
+        // a moved start searches by itself (see above), else the same search again
+        val key = JourneyState.from to JourneyState.to
+        if (JourneyState.usesMyLocation()) { refreshPosition(); syncMyLocation() }
+        if (key == JourneyState.from to JourneyState.to) load(PlanState.cursors.ifEmpty { listOf(null) })
+    }
     androidx.compose.material3.pulltorefresh.PullToRefreshBox(
         isRefreshing = pulling || live.loading && live.data != null, onRefresh = onPull,
         modifier = Modifier.fillMaxWidth().weight(1f),
@@ -286,13 +321,30 @@ fun JourneyScreen(nav: Nav) {
         if (guided != null) {
             item { SectionTitle("Begleitete Fahrt") }
             item(key = "guided") {
-                ItineraryCard(guided, nowS, expanded = PlanState.expanded == "guided:" + guided.id, nav = nav) {
-                    PlanState.expanded = if (PlanState.expanded == "guided:" + guided.id) null else "guided:" + guided.id
+                // a pinned journey that is also guided opens here
+                val open = PlanState.expanded == "guided:" + guided.id || PlanState.expanded == PINNED && pinned == null
+                ItineraryCard(guided, nowS, expanded = open, nav = nav) {
+                    PlanState.expanded = if (open) null else "guided:" + guided.id
                 }
             }
-            item { SectionTitle("Weitere Verbindungen") }
         }
+        if (pinned != null) {
+            item { SectionTitle("Angepinnt") }
+            item(key = PINNED) {
+                Column {
+                    ItineraryCard(pinned.itinerary, nowS, expanded = PlanState.expanded == PINNED, nav = nav) {
+                        PlanState.expanded = if (PlanState.expanded == PINNED) null else PINNED
+                    }
+                    if (nowS - pinned.updatedAt > 120) Text("Stand ${hhmm(pinned.updatedAt)}, keine neuen Echtzeitdaten", style = MaterialTheme.typography.labelSmall,
+                        color = Palette.warn, modifier = Modifier.padding(horizontal = 28.dp))
+                }
+            }
+        }
+        if (guided != null || pinned != null) item { SectionTitle("Weitere Verbindungen") }
         if (res == null) {
+            if (t != null && Position.locating && f?.isMyLocation() != false) item {
+                Text("Standort wird ermittelt …", Modifier.padding(horizontal = 20.dp, vertical = 8.dp), color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodyMedium)
+            }
             if (favRoutes.isNotEmpty()) {
                 item { SectionTitle("Gemerkte Routen") }
                 itemsIndexed(favRoutes, key = { _, r -> r.from.param() + ">" + r.to.param() }) { i, r ->
@@ -459,6 +511,12 @@ private fun ItineraryCard(it: Itinerary, nowS: Long, expanded: Boolean, nav: Nav
                     Spacer(Modifier.height(10.dp))
                     PillButton("Auf Karte zeigen", Icons.Rounded.Map, primary = false, onClick = { MapRoute.itinerary = it; nav.showOnMap() }, modifier = Modifier.fillMaxWidth())
                     Spacer(Modifier.height(8.dp))
+                    val pin = TaktApp.instance.pin
+                    pin.active.collectAsState().value   // redraw on change
+                    val isPinned = pin.isPinned(it)
+                    PillButton(if (isPinned) "Nicht mehr anpinnen" else "Route anpinnen", Icons.Rounded.PushPin, primary = false,
+                        onClick = { if (isPinned) pin.unpin() else pin.pin(it) }, modifier = Modifier.fillMaxWidth())
+                    Spacer(Modifier.height(8.dp))
                     if (isThis) PillButton("Begleitung beenden", Icons.Rounded.NotificationsOff, primary = false, onClick = { guide.stop() }, modifier = Modifier.fillMaxWidth())
                     else PillButton(if (active != null) "Stattdessen diese begleiten" else "Fahrt begleiten", Icons.Rounded.NotificationsActive, primary = true,
                         onClick = { startGuide(it) }, modifier = Modifier.fillMaxWidth())
@@ -591,7 +649,7 @@ fun PlacePicker(title: String, onDismiss: () -> Unit, record: Boolean = true, cu
                             PickRow(Icons.Rounded.MyLocation, "Aktueller Standort", "nächste Haltestellen automatisch", MaterialTheme.colorScheme.primary) {
                                 scope.launch {
                                     refreshPosition()
-                                    Position.loc?.let { onPick(SavedPlace("Mein Standort", null, it.latitude, it.longitude)) }
+                                    Position.loc?.let { onPick(SavedPlace(SavedPlace.MY_LOCATION, null, it.latitude, it.longitude)) }
                                 }
                             }
                         }

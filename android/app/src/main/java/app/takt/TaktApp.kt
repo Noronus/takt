@@ -16,6 +16,7 @@ class TaktApp : Application() {
     lateinit var loc: Loc; private set
     lateinit var repo: Repo; private set
     lateinit var guide: app.takt.data.Guide; private set
+    lateinit var pin: app.takt.data.Pin; private set
 
     override fun onCreate() {
         super.onCreate()
@@ -34,6 +35,7 @@ class TaktApp : Application() {
         loc = Loc(this)
         repo = Repo(this, api, prefs)
         guide = app.takt.data.Guide(this, api)
+        pin = app.takt.data.Pin(prefs, repo)
         // start loading everything the first screen (map) needs right away
         org.maplibre.android.MapLibre.getInstance(this)
         setupMapCache()

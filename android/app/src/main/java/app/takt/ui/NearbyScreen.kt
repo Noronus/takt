@@ -3,6 +3,9 @@ package app.takt.ui
 import app.takt.data.ModeFilter
 import android.Manifest
 import android.location.Location
+import android.os.SystemClock
+import androidx.compose.runtime.snapshotFlow
+import kotlinx.coroutines.flow.first
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.gestures.detectTapGestures
@@ -64,29 +67,57 @@ import app.takt.data.lastUsedText
 object Position {
     var loc by mutableStateOf<Location?>(null)
     var locating by mutableStateOf(false)
+    /** When a fix was last asked for (elapsedRealtime ms), so a phone without reception is not waited for each time. */
+    var triedAt = -RECENT_MS
+
+    fun isRecent() = loc?.let { SystemClock.elapsedRealtime() - it.elapsedRealtimeNanos / 1_000_000 < RECENT_MS } == true
+    /** Old position and no recent attempt to get a new one: worth waiting for before a search. */
+    fun needsFix() = !isRecent() && SystemClock.elapsedRealtime() - triedAt >= RECENT_MS && TaktApp.instance.loc.hasPermission()
 }
+private const val RECENT_MS = 60_000L
+/** The start follows the phone in steps of this size; smaller ones are GPS noise. */
+private const val FOLLOW_M = 50f
 
 /** The own position as a journey place, or null while it is unknown. */
-fun myLocationPlace(): SavedPlace? = Position.loc?.let { SavedPlace("Mein Standort", null, it.latitude, it.longitude) }
+fun myLocationPlace(): SavedPlace? = Position.loc?.let { SavedPlace(SavedPlace.MY_LOCATION, null, it.latitude, it.longitude) }
 
-/** The start that is filled in by itself (own position): counts as an empty field, e.g. for back. */
-fun SavedPlace.isMyLocation() = station == null && name == "Mein Standort"
+/**
+ * An empty start means the own position (as soon as it is known), and "Mein Standort" in either field follows the
+ * phone. The fields are saved, so without this an old position would still be the start days later.
+ */
+fun syncMyLocation() {
+    val me = myLocationPlace() ?: return
+    val from = JourneyState.from; val to = JourneyState.to
+    fun moved(p: SavedPlace): Boolean {
+        val r = FloatArray(1)
+        Location.distanceBetween(p.lat ?: return true, p.lon ?: return true, me.lat!!, me.lon!!, r)
+        return r[0] > FOLLOW_M
+    }
+    if (from == null) { if (to?.isMyLocation() != true) JourneyState.from = me }
+    else if (from.isMyLocation() && moved(from)) JourneyState.from = me
+    if (to?.isMyLocation() == true && moved(to)) JourneyState.to = me
+}
 
-/** An empty start means the own position (as soon as it is known). Called by the map and the route tab. */
+/** Keeps the own position in the journey fields current. Called by the map and the route tab. */
 @androidx.compose.runtime.Composable
 fun DefaultStartIsMyLocation() {
-    val haveLoc = Position.loc != null
-    androidx.compose.runtime.LaunchedEffect(JourneyState.from == null, haveLoc) {
-        if (JourneyState.from == null) myLocationPlace()?.let { JourneyState.from = it }
-    }
+    LaunchedEffect(JourneyState.from, JourneyState.to, Position.loc) { syncMyLocation() }
 }
 
 suspend fun refreshPosition() {
     val l = TaktApp.instance.loc
     if (!l.hasPermission()) return
     if (Position.loc == null) Position.loc = l.lastKnown()
+    // already being fetched (map, route tab and the app itself all ask on opening): wait for that one
+    if (Position.locating) { snapshotFlow { Position.locating }.first { !it }; return }
     Position.locating = true
-    try { l.current()?.let { Position.loc = it } } finally { Position.locating = false }
+    try {
+        val old = Position.loc
+        // no fix in time: another app may have got a newer position meanwhile
+        val new = l.current() ?: l.lastKnown()
+        if (new != null && (old == null || new.elapsedRealtimeNanos >= old.elapsedRealtimeNanos)) Position.loc = new
+        Position.triedAt = SystemClock.elapsedRealtime()
+    } finally { Position.locating = false }
 }
 
 @Composable

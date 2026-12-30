@@ -75,15 +75,16 @@ object JourneyState {
     var from: SavedPlace?
         get() = _from
         set(v) {
-            if (v != null && v.param() == _to?.param()) storeTo(_from)
+            if (v != null && v.same(_to)) storeTo(_from)
             _from = v; prefs.savePlace("jFrom", v)
         }
     var to: SavedPlace?
         get() = _to
         set(v) {
-            if (v != null && v.param() == _from?.param()) storeFrom(_to)
+            if (v != null && v.same(_from)) storeFrom(_to)
             _to = v; prefs.savePlace("jTo", v)
         }
+    fun usesMyLocation() = _from?.isMyLocation() == true || _to?.isMyLocation() == true
     private fun storeFrom(v: SavedPlace?) { _from = v; prefs.savePlace("jFrom", v) }
     private fun storeTo(v: SavedPlace?) { _to = v; prefs.savePlace("jTo", v) }
 }
@@ -122,6 +123,9 @@ class Nav(private val nc: NavHostController, private val tab: MutableIntState) {
     fun journey() = jump(Tabs.JOURNEY)
     fun showOnMap() = jump(Tabs.MAP)
 
+    /** Journey tab as if freshly opened: nothing to go back to. */
+    fun openJourney() { nc.popBackStack("home", false); selectTab(Tabs.JOURNEY) }
+
     /** Tab bar: a deliberate switch starts over, back then leads to the map as usual. */
     fun selectTab(t: Int) { returns.clear(); tab.intValue = t }
 
@@ -148,6 +152,10 @@ class Nav(private val nc: NavHostController, private val tab: MutableIntState) {
     }
 }
 
+/** When the app was last left (elapsedRealtime ms); 0 = freshly started. */
+private object Away { var since = 0L }
+/** Away for this long counts as opening the app again (a pinned journey is shown first). */
+private const val AWAY_MS = 5 * 60_000L
 /** Requests from outside (notification tap) to open a certain screen. */
 object OpenRequest { var target by mutableStateOf<String?>(null) }
 
@@ -217,6 +225,30 @@ private fun Root() {
     androidx.compose.runtime.LaunchedEffect(OpenRequest.target) {
         if (OpenRequest.target == MainActivity.OPEN_GUIDE) nav.journey()
         OpenRequest.target = null
+    }
+    // opened again with a pinned journey: show it. A short look at another app changes nothing.
+    LaunchedEffect(lifecycle) {
+        lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+            val reopened = android.os.SystemClock.elapsedRealtime() - Away.since > AWAY_MS || Away.since == 0L
+            try {
+                app.pin.dropIfOver()
+                if (reopened && app.pin.active.value != null) showPinned(nav)
+                while (true) {
+                    if (app.pin.active.value != null) { app.pin.refresh(); app.pin.dropIfOver() }
+                    kotlinx.coroutines.delay(30_000)
+                }
+            } finally { Away.since = android.os.SystemClock.elapsedRealtime() }
+        }
+    }
+    // the own position: fresh whenever the app comes to the front, then kept up while a journey starts or ends there
+    LaunchedEffect(lifecycle) {
+        lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+            refreshPosition()
+            while (true) {
+                kotlinx.coroutines.delay(30_000)
+                if (JourneyState.usesMyLocation()) refreshPosition()
+            }
+        }
     }
     CompositionLocalProvider(LocalMapHolder provides holder) {
         // Surface sets the content color, so plain Text/Icon get onBackground instead of black

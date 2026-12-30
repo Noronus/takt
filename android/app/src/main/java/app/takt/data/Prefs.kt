@@ -15,9 +15,19 @@ import kotlinx.serialization.json.Json
 data class SavedPlace(val name: String, val station: String? = null, val lat: Double? = null, val lon: Double? = null) {
     /** Parameter for the backend: station id or "lat,lon". */
     fun param(): String = station ?: "$lat,$lon"
+
+    /** The own position. Its coordinates are only the last ones used: they follow the phone (see syncMyLocation). */
+    fun isMyLocation() = station == null && name == MY_LOCATION
+    fun same(o: SavedPlace?) = o != null && (param() == o.param() || isMyLocation() && o.isMyLocation())
+
+    companion object { const val MY_LOCATION = "Mein Standort" }
 }
 
-@Serializable data class FavRoute(val from: SavedPlace, val to: SavedPlace)
+@Serializable data class FavRoute(val from: SavedPlace, val to: SavedPlace) {
+    fun same(o: FavRoute) = from.same(o.from) && to.same(o.to)
+}
+/** Each route once; those from the own position are the same wherever they were remembered. */
+private fun List<FavRoute>.unique() = fold(emptyList<FavRoute>()) { l, r -> if (l.any { it.same(r) }) l else l + r }
 
 /**
  * A station picked in a list or search (not on the map), or an address ([place], [station] empty), with the time
@@ -117,6 +127,9 @@ class Prefs(ctx: Context) {
     fun loadRoute(): Itinerary? = sp.getString("mapRoute", null)?.let { runCatching { json.decodeFromString(Itinerary.serializer(), it) }.getOrNull() }
     fun saveRoute(it: Itinerary?) { sp.edit().apply { if (it == null) remove("mapRoute") else putString("mapRoute", json.encodeToString(Itinerary.serializer(), it)) }.apply() }
 
+    fun loadPinned(): PinnedJourney? = sp.getString("pinned", null)?.let { runCatching { json.decodeFromString(PinnedJourney.serializer(), it) }.getOrNull() }
+    fun savePinned(p: PinnedJourney?) { sp.edit().apply { if (p == null) remove("pinned") else putString("pinned", json.encodeToString(PinnedJourney.serializer(), p)) }.apply() }
+
     private val _mapDark = MutableStateFlow(sp.getBoolean("mapDark", true))
     val mapDark: StateFlow<Boolean> = _mapDark
     fun toggleMapDark() { _mapDark.value = !_mapDark.value; sp.edit().putBoolean("mapDark", _mapDark.value).apply() }
@@ -184,20 +197,20 @@ class Prefs(ctx: Context) {
 
     private val routeSer = ListSerializer(FavRoute.serializer())
     private val _favRoutes = MutableStateFlow(
-        runCatching { json.decodeFromString(routeSer, sp.getString("favRoutes", "[]")!!) }.getOrDefault(emptyList())
+        runCatching { json.decodeFromString(routeSer, sp.getString("favRoutes", "[]")!!) }.getOrDefault(emptyList()).unique()
     )
     val favRoutes: StateFlow<List<FavRoute>> = _favRoutes
 
     fun toggleFavRoute(r: FavRoute) {
         val l = _favRoutes.value.toMutableList()
-        val existing = l.indexOfFirst { it.from.param() == r.from.param() && it.to.param() == r.to.param() }
+        val existing = l.indexOfFirst { it.same(r) }
         if (existing >= 0) l.removeAt(existing) else l.add(0, r)
         _favRoutes.value = l
         sp.edit().putString("favRoutes", json.encodeToString(routeSer, l)).apply()
     }
 
     fun isFavRoute(from: SavedPlace, to: SavedPlace) =
-        _favRoutes.value.any { it.from.param() == from.param() && it.to.param() == to.param() }
+        _favRoutes.value.any { it.same(FavRoute(from, to)) }
 
     companion object {
         const val HISTORY_MAX = 20
@@ -235,7 +248,7 @@ class Prefs(ctx: Context) {
         c.hiddenModes?.let { h -> _hiddenModes.value = h.toSet(); sp.edit().putString("hiddenModes", h.joinToString(",")).commit() }
         val st = (_favStations.value + c.favStations).distinct()
         _favStations.value = st; sp.edit().putString("favStations", st.joinToString("\n")).commit()
-        val rt = (_favRoutes.value + c.favRoutes).distinctBy { it.from.param() + ">" + it.to.param() }
+        val rt = (_favRoutes.value + c.favRoutes).unique()
         _favRoutes.value = rt; sp.edit().putString("favRoutes", json.encodeToString(routeSer, rt)).commit()
         setPreferred((_preferred.value + c.preferred).distinctBy { it.param() })
         if (c.alertLines.isNotEmpty()) setAlertLines(_alertLines.value + c.alertLines)
